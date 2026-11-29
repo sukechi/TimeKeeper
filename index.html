@@ -251,6 +251,73 @@
       return `${Math.floor(t / 60)}:${pad(t % 60)}`;
     }
 
+    // LAP2 km区間表示用: 累積距離(m)を km 表記にする（整数kmは「1」、端数は10m単位で丸めて最大2桁「1.5」「1.01」）
+    function formatKmLabel(m) {
+      if (!isFinite(m) || m < 0) return "";
+      return String(Math.round(m / 10) / 100);
+    }
+
+    // TM定時自動開始: HH:MM から発火時刻（仮想時計＝実時計＋オフセットの epoch ms）を計算する。
+    // 指定時刻が既に過ぎていれば翌日の同時刻にする。
+    function computeScheduledAtMs(h, m, virtualNow) {
+      const d = new Date(virtualNow);
+      d.setHours(h, m, 0, 0);
+      let t = d.getTime();
+      if (t <= virtualNow) t += 24 * 3600 * 1000;
+      return t;
+    }
+
+    // TM定時自動開始: 発火時刻が仮想時計の「明日」かどうか
+    function isScheduleTomorrow(scheduledAt, virtualNow) {
+      const a = new Date(scheduledAt);
+      const b = new Date(virtualNow);
+      return a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate();
+    }
+
+    // TM定時自動開始: カード・モーダル表示用の「HH:MM」表記
+    function formatScheduleClock(scheduledAt) {
+      const d = new Date(scheduledAt);
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    // TM定時自動開始: 到来した予約を発火させる（純粋関数）。
+    // 発火したタイマーは既存の endAt 方式で開始し、予約は解除される（繰り返さない）。
+    // 発火が無ければ元の配列をそのまま返す。
+    function fireDueSchedules(timerList, virtualNow) {
+      let fired = false;
+      const next = timerList.map((t) => {
+        if (t.scheduledAt && !t.running && virtualNow >= t.scheduledAt) {
+          fired = true;
+          const remain = t.remaining > 0 ? t.remaining : t.totalMs;
+          return { ...t, running: true, done: false, endAt: virtualNow + remain, scheduledAt: null };
+        }
+        return t;
+      });
+      return fired ? next : timerList;
+    }
+
+    // TMタイマーセット: 現在の並びを保存用スナップショットにする（ラベル・時間・順序のみ）
+    function snapshotTimerSet(timerList) {
+      return timerList.map((t) => ({ label: t.label || "", totalMs: t.totalMs }));
+    }
+
+    // TMタイマーセット: 保存データから停止状態のタイマー並びを復元する
+    function restoreTimerSet(setTimers, idBase) {
+      if (!Array.isArray(setTimers)) return [];
+      return setTimers
+        .filter((s) => s && typeof s.totalMs === "number" && s.totalMs > 0)
+        .map((s, i) => ({
+          id: idBase + i * 1000 + Math.floor(Math.random() * 1000),
+          label: s.label || "",
+          totalMs: s.totalMs,
+          remaining: s.totalMs,
+          running: false,
+          done: false,
+          endAt: null,
+          scheduledAt: null
+        }));
+    }
+
     function parseInputDigits(str) {
       if (!str) return null;
       const clean = str.trim();
@@ -1022,13 +1089,13 @@
               className="font-mono font-header-clock tracking-[0.5px] font-bold flex items-center justify-end"
               style={{ 
                 color: offsetMs !== 0 ? colors.amber : colors.white,
-                fontSize: 'clamp(32px, 9.2vw, 42px)'
+                fontSize: 'clamp(38px, 10.8vw, 50px)'
               }}
             >
               {pad(targetTime.getHours())}:{pad(targetTime.getMinutes())}:{pad(targetTime.getSeconds())}
-              {offsetMs !== 0 && <span className="text-[14px] ml-1 text-amberCustom">★</span>}
+              {offsetMs !== 0 && <span className="text-[16px] ml-1 text-amberCustom">★</span>}
             </div>
-            <div style={{ ...labelStyle, fontSize: 11, marginTop: 1 }}>
+            <div style={{ ...labelStyle, fontSize: 13, marginTop: 1 }}>
               {targetTime.toLocaleDateString("ja-JP", { month: "short", day: "numeric", weekday: "short" })}
             </div>
           </div>
@@ -1951,6 +2018,7 @@
       steal, 
       onOpenOutput, 
       onEditLabel,
+      onEditSchedule,
       refTimer,
       onToggleRef,
       timeOffset = 0
@@ -2187,6 +2255,25 @@
                     {isSelfRef ? "★基準" : "REF"}
                   </button>
 
+                  {!timer.running && !timer.done && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onEditSchedule) onEditSchedule(timer);
+                      }}
+                      className="px-1.5 py-[1px] rounded text-[8px] font-sans font-bold tracking-tight shrink-0 border no-drag transition-colors active:scale-95"
+                      style={{
+                        background: timer.scheduledAt ? colors.amber : 'transparent',
+                        color: timer.scheduledAt ? '#06060e' : colors.mutedLight,
+                        borderColor: timer.scheduledAt ? colors.amber : colors.border
+                      }}
+                    >
+                      {timer.scheduledAt
+                        ? `⏰${isScheduleTomorrow(timer.scheduledAt, virtualNow) ? "明日" : ""}${formatScheduleClock(timer.scheduledAt)}`
+                        : "⏰定時"}
+                    </button>
+                  )}
+
                   <div className="font-sans text-[15px] font-bold text-whiteCustom leading-tight overflow-hidden text-ellipsis whitespace-nowrap flex-1">
                     {displayLabel}
                   </div>
@@ -2225,7 +2312,7 @@
                   onClick={(e) => {
                     e.stopPropagation();
                     if (timer.running) return;
-                    onUpdate({ ...timer, running: false, remaining: timer.totalMs, done: false });
+                    onUpdate({ ...timer, running: false, remaining: timer.totalMs, done: false, scheduledAt: null });
                   }}
                   disabled={timer.running}
                   className="w-full h-[24px] p-0 bg-surface border border-border rounded-[8px] text-mutedCustom text-[13px] font-sans flex items-center justify-center disabled:opacity-25"
@@ -2241,7 +2328,7 @@
                       // 再開の瞬間の実時刻を取り直してから endAt を計算する
                       const freshNow = Date.now() + timeOffset;
                       const limit = freshNow + (timer.remaining > 0 ? timer.remaining : timer.totalMs);
-                      onUpdate({ ...timer, running: true, endAt: limit, done: false });
+                      onUpdate({ ...timer, running: true, endAt: limit, done: false, scheduledAt: null });
                     }}
                     className="w-full h-[37px] bg-blueGlow border border-blueCustom rounded-lg text-blueCustom text-[11px] font-sans font-bold tracking-[1px] cursor-pointer flex items-center justify-center"
                   >
@@ -2360,6 +2447,20 @@
       const [wordEditTarget, setWordEditTarget] = useState(null);
       const [wordEditInput, setWordEditInput] = useState("");
 
+      // TM定時自動開始・タイマーセット保存の状態
+      const [scheduleEditItem, setScheduleEditItem] = useState(null); // { id, timeStr }
+      const [setModalOpen, setSetModalOpen] = useState(false);
+      const [setNameInput, setSetNameInput] = useState("");
+      const [tmSets, setTmSets] = useState(() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem("tk_tm_sets") || "null");
+          return Array.isArray(saved)
+            ? saved.filter(s => s && typeof s.name === "string" && Array.isArray(s.timers))
+            : [];
+        } catch(_) { return []; }
+      });
+      const scheduleInitRef = useRef(false);
+
       const scrollContainerRef = useRef(null);
       const tmWordModalInputRef = useRef(null);
       const tmPresetModalInputRef = useRef(null);
@@ -2378,7 +2479,27 @@
       const tmWordModalViewport = useKeyboardSafeViewport(wordEditTarget !== null);
 
       const isAnyTimerRunning = timers.some(t => t.running);
-      useLowPowerTrigger(isAnyTimerRunning ? "low" : "none");
+      const hasPendingSchedule = timers.some(t => t.scheduledAt && !t.running);
+      useLowPowerTrigger(isAnyTimerRunning || hasPendingSchedule ? "low" : "none");
+
+      // TM定時自動開始の判定（既存の再描画サイクルに乗せる）。
+      // 初回だけ、アプリを閉じている間に過ぎた予約を解除する
+      // （発火はアプリを開いている間だけ、という前提に合わせる）。
+      // 以後は再描画のたびに到来をチェックし、時刻に達したタイマーを開始する。
+      useEffect(() => {
+        if (!scheduleInitRef.current) {
+          scheduleInitRef.current = true;
+          const nowV = Date.now() + timeOffset;
+          if (timers.some(t => t.scheduledAt && nowV >= t.scheduledAt)) {
+            setTimers(prev => prev.map(t => (t.scheduledAt && (Date.now() + timeOffset) >= t.scheduledAt) ? { ...t, scheduledAt: null } : t));
+          }
+          return;
+        }
+        const nowV = Date.now() + timeOffset;
+        if (timers.some(t => t.scheduledAt && !t.running && nowV >= t.scheduledAt)) {
+          setTimers(prev => fireDueSchedules(prev, Date.now() + timeOffset));
+        }
+      });
 
       const [presets, setPresets] = useState(() => {
         try {
@@ -2584,6 +2705,61 @@
         setLabelEditItem(null);
       };
 
+      // ===== TM定時自動開始 =====
+      const handleSaveSchedule = () => {
+        if (!scheduleEditItem) return;
+        const parts = /^(\d{1,2}):(\d{2})$/.exec(scheduleEditItem.timeStr || "");
+        if (!parts) return;
+        const h = parseInt(parts[1], 10);
+        const m = parseInt(parts[2], 10);
+        if (h > 23 || m > 59) return;
+        const at = computeScheduledAtMs(h, m, Date.now() + timeOffset);
+        setTimers(prev => prev.map(t => t.id === scheduleEditItem.id ? { ...t, scheduledAt: at } : t));
+        setScheduleEditItem(null);
+      };
+
+      const handleClearSchedule = () => {
+        if (!scheduleEditItem) return;
+        setTimers(prev => prev.map(t => t.id === scheduleEditItem.id ? { ...t, scheduledAt: null } : t));
+        setScheduleEditItem(null);
+      };
+
+      // 設定モーダル内のプレビュー（入力時刻→発火予定。翌日扱いの判定つき）
+      const schedulePreview = (() => {
+        if (!scheduleEditItem) return null;
+        const parts = /^(\d{1,2}):(\d{2})$/.exec(scheduleEditItem.timeStr || "");
+        if (!parts) return null;
+        const h = parseInt(parts[1], 10);
+        const m = parseInt(parts[2], 10);
+        if (h > 23 || m > 59) return null;
+        const nowV = Date.now() + timeOffset;
+        const at = computeScheduledAtMs(h, m, nowV);
+        return { at, tomorrow: isScheduleTomorrow(at, nowV) };
+      })();
+
+      // ===== TMタイマーセット保存 =====
+      const persistTmSets = (next) => {
+        setTmSets(next);
+        try { localStorage.setItem("tk_tm_sets", JSON.stringify(next)); } catch(_) {}
+      };
+
+      const saveCurrentSet = () => {
+        if (timers.length === 0) return;
+        const name = setNameInput.trim() || `セット${tmSets.length + 1}`;
+        persistTmSets([...tmSets, { name, savedAt: Date.now(), timers: snapshotTimerSet(timers) }]);
+        setSetNameInput("");
+      };
+
+      const loadTimerSet = (entry) => {
+        setTimers(restoreTimerSet(entry.timers, Date.now()));
+        setRefTimerId(null);
+        setSetModalOpen(false);
+      };
+
+      const deleteTimerSet = (idx) => {
+        persistTmSets(tmSets.filter((_, i) => i !== idx));
+      };
+
       const openNewPresetDialog = () => {
         setPresetEditTarget(null);
         setPresetModalLabel(labelVal || "");
@@ -2648,9 +2824,25 @@
           <div className="bg-card rounded-xl p-[8px_10px] border border-border shrink-0 no-drag">
             {/* 2秒盗みボタンは最下部の帯（右下）へ移動した（v12） */}
 
-            {/* 2. タイムショートカット */}
-            <div style={{ ...labelStyle, fontSize: 8, marginBottom: 4 }}>
-              プリセット <span className="opacity-40">長押しで編集</span>
+            {/* 2. タイムショートカット（見出し行の右端の細い空きスペースに、キューシート／タイマーセットの小型ボタンを並べる） */}
+            <div className="flex items-center justify-between" style={{ marginBottom: 4 }}>
+              <div style={{ ...labelStyle, fontSize: 8 }}>
+                プリセット <span className="opacity-40">長押しで編集</span>
+              </div>
+              <div className="flex gap-1 shrink-0">
+                <button
+                  onClick={openCueSheet}
+                  className="px-1.5 py-0.5 border border-dashed border-blueCustom/60 rounded-md text-blueCustom text-[9px] font-sans font-bold cursor-pointer bg-blueCustom/5 whitespace-nowrap"
+                >
+                  📷 キューシート
+                </button>
+                <button
+                  onClick={() => setSetModalOpen(true)}
+                  className="px-1.5 py-0.5 border border-dashed border-amberCustom/60 rounded-md text-amberCustom text-[9px] font-sans font-bold cursor-pointer bg-amberCustom/5 whitespace-nowrap"
+                >
+                  🗂 セット
+                </button>
+              </div>
             </div>
             <div className="flex gap-[4px] items-center overflow-x-auto pb-1 mb-1.5 no-scrollbar">
               {presets.map((p, idx) => {
@@ -2750,13 +2942,7 @@
               ))}
             </div>
 
-            {/* 6. キューシート読み取り */}
-            <button
-              onClick={openCueSheet}
-              className="mt-1.5 w-full py-2 border border-dashed border-blueCustom/60 rounded-lg text-blueCustom text-[11px] font-sans font-bold cursor-pointer bg-blueCustom/5"
-            >
-              📷 キューシート読み取り <span className="opacity-60 font-normal">写真からタイマーを一括作成</span>
-            </button>
+            {/* 6+7. キューシート読み取り／タイマーセットのボタンは、プリセット見出し行の右端（小型ボタン）へ移設した */}
           </div>
 
           {/* 基準タイマー選択中インジケーター */}
@@ -2809,6 +2995,7 @@
                   onMoveDown={() => reorderTimers(idx, 1)}
                   onOpenOutput={onOpenOutput}
                   onEditLabel={(id, label) => setLabelEditItem({ id, label })}
+                  onEditSchedule={(timer) => setScheduleEditItem({ id: timer.id, timeStr: timer.scheduledAt ? formatScheduleClock(timer.scheduledAt) : "" })}
                 />
               ))
             )}
@@ -3008,6 +3195,141 @@
                     ✕
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* 定時自動開始の設定モーダル */}
+          {scheduleEditItem && (
+            <div
+              className="fixed inset-0 z-[500] bg-black/90 backdrop-blur-[6px] flex items-start justify-center pt-[14vh] p-4"
+              onClick={() => setScheduleEditItem(null)}
+            >
+              <div
+                className="bg-card border border-border rounded-[20px] p-[18px] w-full max-w-[320px] shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div style={{ ...labelStyle, marginBottom: 10 }}>⏰ 定時自動開始</div>
+                <input
+                  type="time"
+                  name="tm-schedule-time"
+                  value={scheduleEditItem.timeStr}
+                  onChange={(e) => setScheduleEditItem({ ...scheduleEditItem, timeStr: e.target.value })}
+                  className="bg-bg border border-amberCustom rounded-[10px] px-[12px] py-2 text-whiteCustom text-[20px] font-mono outline-none w-full box-border mb-2"
+                />
+                <div className="text-[11px] text-mutedLight font-sans leading-relaxed mb-3">
+                  {schedulePreview ? (
+                    <span>
+                      {schedulePreview.tomorrow ? "明日" : "本日"} {formatScheduleClock(schedulePreview.at)} に自動で開始します。
+                      {schedulePreview.tomorrow && <><br />※入力した時刻が過ぎているため、翌日扱いです。</>}
+                    </span>
+                  ) : (
+                    <span>開始したい時刻を入れてください。</span>
+                  )}
+                  <br />※アプリを開いている間だけ有効です。
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleSaveSchedule}
+                    disabled={!schedulePreview}
+                    className="flex-1 py-2.5 bg-amberCustom rounded-[10px] text-bg text-xs tracking-[1px] font-sans font-bold cursor-pointer border-none disabled:opacity-40"
+                  >
+                    ✓ 設定
+                  </button>
+                  {timers.find(t => t.id === scheduleEditItem.id)?.scheduledAt && (
+                    <button
+                      onClick={handleClearSchedule}
+                      className="py-2.5 px-3 bg-redCustom/20 border border-redCustom rounded-[10px] text-redCustom text-xs font-sans font-bold cursor-pointer"
+                    >
+                      解除
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setScheduleEditItem(null)}
+                    className="py-2.5 px-4 bg-surface border border-border rounded-[10px] text-mutedCustom text-xs font-sans cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* タイマーセット保存・呼び出しモーダル */}
+          {setModalOpen && (
+            <div
+              className="fixed inset-0 z-[500] bg-black/90 backdrop-blur-[6px] flex items-start justify-center pt-[10vh] p-4"
+              onClick={() => setSetModalOpen(false)}
+            >
+              <div
+                className="bg-card border border-border rounded-[20px] p-[18px] w-full max-w-[320px] shadow-2xl max-h-[78vh] overflow-y-auto"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div style={{ ...labelStyle, marginBottom: 10 }}>🗂 タイマーセット</div>
+                <div className="text-[10px] text-mutedCustom font-sans mb-1.5">
+                  今の並び（{timers.length}件）を名前を付けて保存
+                </div>
+                <div className="flex gap-1.5 mb-3">
+                  <input
+                    type="text"
+                    name="tm-set-name"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    data-form-type="other"
+                    data-lpignore="true"
+                    value={setNameInput}
+                    onChange={(e) => setSetNameInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && saveCurrentSet()}
+                    placeholder="セット名（例：午前ワイド）"
+                    className="flex-1 min-w-0 bg-bg border border-border rounded-lg p-[6px_8px] text-whiteCustom text-[13px] font-sans outline-none"
+                  />
+                  <button
+                    onClick={saveCurrentSet}
+                    disabled={timers.length === 0}
+                    className="px-3 py-1.5 rounded-lg text-xs font-sans font-bold cursor-pointer border-none shrink-0 bg-amberCustom text-bg disabled:opacity-40"
+                  >
+                    保存
+                  </button>
+                </div>
+                {tmSets.length === 0 ? (
+                  <div className="text-center py-3 text-mutedCustom font-sans text-[11px] border border-dashed border-border rounded-lg">
+                    保存されたセットはまだありません
+                  </div>
+                ) : (
+                  tmSets.map((s, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5 border border-border rounded-lg px-2 py-1.5 mb-1.5">
+                      <div className="flex-1 min-w-0">
+                        <div className="font-sans text-[13px] font-bold text-whiteCustom truncate">{s.name}</div>
+                        <div className="text-[9px] text-mutedCustom font-sans truncate">
+                          {s.timers.length}件 ・ {s.timers.map(x => x.label || formatTime(x.totalMs)).join(" / ")}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => loadTimerSet(s)}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-sans font-bold cursor-pointer border border-amberCustom text-amberCustom bg-amberCustom/10 shrink-0"
+                      >
+                        呼出
+                      </button>
+                      <button
+                        onClick={() => deleteTimerSet(idx)}
+                        className="px-2 py-1.5 rounded-lg text-[11px] font-sans font-bold cursor-pointer border border-redCustom/60 text-redCustom shrink-0"
+                      >
+                        削除
+                      </button>
+                    </div>
+                  ))
+                )}
+                <div className="text-[9px] text-mutedCustom font-sans mt-1 mb-2">
+                  ※呼び出すと今の並びはそのセットに置き換わります（タイマーは停止状態で並びます）
+                </div>
+                <button
+                  onClick={() => setSetModalOpen(false)}
+                  className="w-full py-2.5 bg-surface border border-border rounded-[10px] text-mutedCustom text-xs font-sans cursor-pointer"
+                >
+                  ✕ 閉じる
+                </button>
               </div>
             </div>
           )}
@@ -3235,10 +3557,23 @@
         } catch(_) { return []; }
       });
 
+      // LAP2 km区間表示トグル（デフォルトOFF、セッション内のみ保持）
+      const [lap2SegShow, setLap2SegShow] = useState(false);
+      // LAP2一覧は時系列順（上が古い・下が最新）なので、新規ラップ追加時は末尾へ自動スクロールする
+      const lap2ListRef = useRef(null);
+      useEffect(() => {
+        const el = lap2ListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      }, [customLaps2.length]);
+
       // LAP2系列も稼働状態の一部として保存する（本体の swState は App 側で保存）
       useEffect(() => {
         try { localStorage.setItem("tk_sw_laps2", JSON.stringify(customLaps2)); } catch(_) {}
       }, [customLaps2]);
+
+      // LAP2 GPS自動ラップ用: 最新のLAP2系列を ref でも保持する（GPS測位ハンドラから参照するため）
+      const customLaps2Ref = useRef(customLaps2);
+      useEffect(() => { customLaps2Ref.current = customLaps2; }, [customLaps2]);
 
       useEffect(() => { accumulatedRef.current = accumulated; }, [accumulated]);
       useEffect(() => { startedAtRef.current = startedAt; }, [startedAt]);
@@ -3269,6 +3604,14 @@
         distanceM: typeof gpsSaved.distanceM === "number" ? gpsSaved.distanceM : 0,
         lastLapDistM: (Array.isArray(gpsSaved.laps) ? gpsSaved.laps.length : 0) * 1000
       });
+      // LAP2 GPS自動ラップの距離境界（フォールバック用）: 直近のLAP2エントリに distM が無いときに使う。
+      // 初期値は保存状態から決める（系列が空で距離だけ復元されている場合は1kmグリッドに合わせる）。
+      const lap2SegBaseRef = useRef((() => {
+        const lastSaved2 = customLaps2.length > 0 ? customLaps2[customLaps2.length - 1] : null;
+        if (lastSaved2 && typeof lastSaved2.distM === "number") return lastSaved2.distM;
+        if (customLaps2.length === 0) return Math.floor(gpsRef.current.distanceM / 1000) * 1000;
+        return gpsRef.current.distanceM;
+      })());
       const gpsLapsRef = useRef(gpsLaps);
       const gpsOnRef = useRef(gpsOn);
       const runningRef = useRef(running);
@@ -3324,6 +3667,29 @@
           gpsLapsRef.current = merged;
           setGpsLaps(merged);
         }
+        // LAP2 GPS自動ラップ: LAP2系列の前回境界から1km進むごとに、LAP2へ自動でラップを記録する
+        // 境界は「直近のLAP2エントリの累積距離」。エントリが無い場合は距離グリッド（1km単位）に合わせる。
+        // GPSが無効・測位できないときはこのハンドラ自体が呼ばれないため、LAP2は従来通り手動のみで動く。
+        {
+          const laps2 = customLaps2Ref.current;
+          const last2 = laps2.length > 0 ? laps2[laps2.length - 1] : null;
+          const base2 = last2 && typeof last2.distM === "number" ? last2.distM : lap2SegBaseRef.current;
+          if (g.distanceM - base2 >= 1000) {
+            const el2 = elapsedFromRefs();
+            const entry2 = {
+              id: Date.now() + laps2.length,
+              total: el2,
+              split: el2 - (last2 ? last2.total : 0),
+              num: laps2.length + 1,
+              distM: g.distanceM,
+              auto: true
+            };
+            const merged2 = [...laps2, entry2];
+            customLaps2Ref.current = merged2;
+            lap2SegBaseRef.current = entry2.distM;
+            setCustomLaps2(merged2);
+          }
+        }
       };
 
       const handleGpsError = (err) => {
@@ -3343,6 +3709,7 @@
           return;
         }
         gpsRef.current.needBase = true;
+        lap2SegBaseRef.current = gpsRef.current.distanceM; // LAP2自動ラップの距離境界を現在の累積距離に合わせる
         let id = null;
         try {
           id = navigator.geolocation.watchPosition(handleGpsPosition, handleGpsError, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
@@ -3416,6 +3783,7 @@
           accumulatedRef.current = parsed.ms;
           startedAtRef.current = null;
           resetGps();
+          lap2SegBaseRef.current = 0;
           setSwState({ running: false, accumulated: parsed.ms, startedAt: null, laps: [] });
           setCustomLaps2([]);
         }
@@ -3439,6 +3807,7 @@
       const resetAll = () => {
         accumulatedRef.current = 0;
         resetGps();
+        lap2SegBaseRef.current = 0;
         setSwState({ running: false, accumulated: 0, startedAt: null, laps: [] });
         setCustomLaps2([]);
       };
@@ -3463,14 +3832,20 @@
 
       const recordLap2 = () => {
         if (elapsed === 0) return;
+        // GPS使用中は押下時点の累積距離も記録し、その区間のペースを表示できるようにする（GPS無効時は null でペース非表示）
+        const distM2 = gpsOnRef.current ? gpsRef.current.distanceM : null;
+        lap2SegBaseRef.current = gpsRef.current.distanceM;
         setCustomLaps2(prev => {
           const lastTotal = prev.length > 0 ? prev[prev.length - 1].total : 0;
-          return [...prev, {
+          const next = [...prev, {
             id: Date.now(),
             total: elapsed,
             split: elapsed - lastTotal,
-            num: prev.length + 1
+            num: prev.length + 1,
+            distM: distM2
           }];
+          customLaps2Ref.current = next;
+          return next;
         });
       };
 
@@ -3527,19 +3902,7 @@
               GPS {gpsOn ? "ON" : "OFF"}
             </button>
 
-            {/* 赤枠位置: メイン枠内・左下に#1ボタンを配置（LAP1ボタンと重ならず隙間を確保） */}
-            <button
-              onClick={() => setDiffMode(prev => !prev)}
-              className="absolute bottom-2 left-2.5 px-2.5 py-1 bg-surface border rounded-[6px] text-[10px] tracking-[1px] font-mono font-bold transition-all duration-150 flex items-center gap-1 z-20 no-drag active:scale-95"
-              style={{
-                borderColor: diffMode ? colors.amber : colors.border,
-                color: diffMode ? colors.amber : colors.muted
-              }}
-            >
-              <span className="w-[6px] h-[6px] rounded-full inline-block shrink-0 transition-all duration-150"
-                    style={{ background: colors.amber, boxShadow: diffMode ? `0 0 5px ${colors.amber}` : 'none' }} />
-              {diffMode ? "1→2" : "#1"}
-            </button>
+            {/* LAP1表示切替ボタンは LAP1 枠ヘッダー右上へ移設済み（LAP2のkm区間表示ボタンと同位置） */}
 
             <div 
               className="pt-[14px] pb-[4px] cursor-pointer"
@@ -3593,39 +3956,7 @@
             )}
           </div>
 
-          {/* 操作ボタン列（LAP1ボタンの上の被りを解消） */}
-          <div className="flex gap-1.5 shrink-0">
-            <div className="flex-1">
-              <button
-                onClick={recordLap1}
-                disabled={!running && elapsed === 0}
-                className="w-full py-2 bg-card border border-border rounded-[10px] text-whiteCustom text-[11px] tracking-[1px] font-mono font-bold cursor-pointer leading-[1.2] disabled:opacity-40 active:scale-95"
-              >
-                <div>LAP1</div>
-                <div className="text-[8px] text-mutedCustom font-sans">{diffMode ? "差分" : "分割"}</div>
-              </button>
-            </div>
-
-            <button
-              onClick={toggleRun}
-              className="flex-[2] py-2 rounded-[10px] text-[#06060e] text-[13px] tracking-[2px] font-sans font-bold cursor-pointer border-none active:scale-95"
-              style={{
-                background: running ? colors.red : colors.green,
-                boxShadow: running ? `0 0 12px ${colors.redGlow}` : `0 0 12px ${colors.greenGlow}`
-              }}
-            >
-              {running ? "⏸ 停止" : elapsed > 0 ? "▶ 再開" : "▶ スタート"}
-            </button>
-
-            <button
-              onClick={recordLap2}
-              disabled={!running && elapsed === 0}
-              className="flex-1 py-2 bg-card border border-border rounded-[10px] text-blueCustom text-[11px] tracking-[1px] font-mono font-bold cursor-pointer leading-[1.2] disabled:opacity-40 active:scale-95"
-            >
-              <div>LAP2</div>
-              <div className="text-[8px] text-mutedCustom font-sans">累積</div>
-            </button>
-          </div>
+          {/* 操作ボタン列はSWタブ最下部（スワイプ帯のすぐ上）の操作バーへ移設済み。親指で押しやすい下部に集約する */}
 
           {/* GPS自動ラップの一覧（距離つきチップ列、新しい順） */}
           {gpsLaps.length > 0 && (
@@ -3643,10 +3974,23 @@
 
           <div className="flex-1 min-h-0 flex gap-1.5 overflow-hidden">
             <div className="flex-1 min-h-0 bg-card border border-border rounded-xl overflow-hidden flex flex-col">
-              <div className="p-[4px_8px] border-b border-border/20 shrink-0">
+              <div className="p-[4px_8px] border-b border-border/20 shrink-0 flex items-center justify-between gap-1">
                 <div style={{ ...labelStyle, fontSize: 8 }}>
                   LAP1 <span className="opacity-50 tracking-[1px] font-normal">{diffMode ? "差分" : "分割"}</span>
                 </div>
+                <button
+                  onClick={() => setDiffMode(prev => !prev)}
+                  className="shrink-0 font-sans text-[8px] tracking-[0.5px] px-1.5 py-[2px] rounded-[6px] border cursor-pointer active:scale-95 flex items-center gap-1"
+                  style={{
+                    color: diffMode ? colors.amber : colors.muted,
+                    borderColor: diffMode ? colors.amber + "88" : "rgba(255,255,255,0.18)",
+                    background: diffMode ? colors.amber + "22" : "transparent"
+                  }}
+                >
+                  <span className="w-[5px] h-[5px] rounded-full inline-block shrink-0"
+                        style={{ background: colors.amber, boxShadow: diffMode ? `0 0 5px ${colors.amber}` : 'none' }} />
+                  {diffMode ? "1→2" : "#1"}
+                </button>
               </div>
               {laps.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center text-grayCustom font-mono text-[10px] opacity-40 text-center px-2">
@@ -3689,24 +4033,53 @@
             </div>
 
             <div className="flex-1 min-h-0 bg-card border border-blueCustom/30 rounded-xl overflow-hidden flex flex-col">
-              <div className="p-[4px_8px] border-b border-border/20 shrink-0">
+              <div className="p-[4px_8px] border-b border-border/20 shrink-0 flex items-center justify-between gap-1">
                 <div style={{ ...labelStyle, fontSize: 8, color: colors.blue }}>
                   LAP2 <span className="opacity-50 tracking-[1px] font-normal text-mutedCustom">ラップ差</span>
                 </div>
+                <button
+                  onClick={() => setLap2SegShow(v => !v)}
+                  className="shrink-0 font-sans text-[8px] tracking-[0.5px] px-1.5 py-[2px] rounded-[6px] border cursor-pointer active:scale-95"
+                  style={{
+                    color: lap2SegShow ? colors.cyan : colors.muted,
+                    borderColor: lap2SegShow ? colors.cyan + "88" : "rgba(255,255,255,0.18)",
+                    background: lap2SegShow ? colors.cyan + "22" : "transparent"
+                  }}
+                >
+                  km区間表示 {lap2SegShow ? "ON" : "OFF"}
+                </button>
               </div>
               {customLaps2.length === 0 ? (
                 <div className="flex-1 flex items-center justify-center text-grayCustom font-mono text-[10px] opacity-40 text-center px-2">
                   記録なし
                 </div>
               ) : (
-                <div className="flex-1 min-h-0 overflow-y-auto">
-                  {[...customLaps2].reverse().map((lap, idx) => {
+                <div ref={lap2ListRef} className="flex-1 min-h-0 overflow-y-auto">
+                  {customLaps2.map((lap, idx) => {
                     const isMin = customLaps2.length > 1 && lap.split === Math.min(...customLaps2.map(l => l.split));
                     const isMax = customLaps2.length > 1 && lap.split === Math.max(...customLaps2.map(l => l.split));
+                    // 時系列順（上が LAP1、下が最新ラップ）。前エントリは配列の1つ前。
+                    const prevLap2 = idx > 0 ? customLaps2[idx - 1] : null;
+                    const prevDist2 = prevLap2 && typeof prevLap2.distM === "number" ? prevLap2.distM : null;
+                    // 区間ペース: 前エントリとの実測区間距離が取れている場合のみ「区間タイム÷区間距離」で算出する
+                    const segDist2 = typeof lap.distM === "number"
+                      ? lap.distM - (prevDist2 !== null ? prevDist2 : 0)
+                      : null;
+                    const paceStr2 = segDist2 !== null && segDist2 >= 50 && lap.split > 0
+                      ? formatPace(lap.split / segDist2 * 1000)
+                      : null;
+                    // km区間表示: 当該エントリの累積距離があり、かつ前エントリの累積距離も分かる場合のみ（先頭行は 0 起点）
+                    const segLabel2 = lap2SegShow && typeof lap.distM === "number" && (idx === 0 || prevDist2 !== null)
+                      ? `${formatKmLabel(idx === 0 ? 0 : prevDist2)}–${formatKmLabel(lap.distM)}km`
+                      : null;
                     return (
                       <div key={lap.id} className="p-[6px_8px] border-b border-border/10"
-                           style={{ background: idx === 0 ? colors.cardHover : 'transparent' }}>
-                        <div className="font-sans text-[9px] text-blueCustom mb-[1px]">#{lap.num}</div>
+                           style={{ background: idx === customLaps2.length - 1 ? colors.cardHover : 'transparent' }}>
+                        <div className="font-sans text-[9px] text-blueCustom mb-[1px]">
+                          #{lap.num}
+                          {lap.auto && <span className="text-cyanCustom ml-1">GPS自動</span>}
+                          {segLabel2 && <span className="text-mutedCustom ml-1">{segLabel2}</span>}
+                        </div>
                         <div className="flex items-center gap-1">
                           <div className="flex-1 min-w-0 font-mono text-[24px] text-blueCustom tracking-[0.5px] opacity-90 leading-[1.05]">
                             {formatTimeMs(lap.split)}
@@ -3714,12 +4087,51 @@
                           {isMin && <div className="text-[12px] text-greenCustom font-mono">▲</div>}
                           {isMax && <div className="text-[12px] text-redCustom font-mono">▼</div>}
                         </div>
+                        {paceStr2 && (
+                          <div className="font-mono text-[10px] text-cyanCustom mt-[1px]">
+                            {paceStr2}<span className="text-mutedCustom"> /km</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               )}
             </div>
+          </div>
+
+          {/* 操作バー（SWタブ最下部＝スワイプ帯のすぐ上）: 左=LAP1 / 中央=スタート・停止（一番大きく） / 右=LAP2。1行に収める */}
+          <div className="flex gap-1.5 shrink-0">
+            <div className="flex-1">
+              <button
+                onClick={recordLap1}
+                disabled={!running && elapsed === 0}
+                className="w-full py-3 bg-card border border-border rounded-[10px] text-whiteCustom text-[13px] tracking-[1px] font-mono font-bold cursor-pointer leading-[1.2] disabled:opacity-40 active:scale-95"
+              >
+                <div>LAP1</div>
+                <div className="text-[8px] text-mutedCustom font-sans">{diffMode ? "差分" : "分割"}</div>
+              </button>
+            </div>
+
+            <button
+              onClick={toggleRun}
+              className="flex-[2] py-3 rounded-[10px] text-[#06060e] text-[16px] tracking-[2px] font-sans font-bold cursor-pointer border-none active:scale-95"
+              style={{
+                background: running ? colors.red : colors.green,
+                boxShadow: running ? `0 0 12px ${colors.redGlow}` : `0 0 12px ${colors.greenGlow}`
+              }}
+            >
+              {running ? "⏸ 停止" : elapsed > 0 ? "▶ 再開" : "▶ スタート"}
+            </button>
+
+            <button
+              onClick={recordLap2}
+              disabled={!running && elapsed === 0}
+              className="flex-1 py-3 bg-card border border-border rounded-[10px] text-blueCustom text-[13px] tracking-[1px] font-mono font-bold cursor-pointer leading-[1.2] disabled:opacity-40 active:scale-95"
+            >
+              <div>LAP2</div>
+              <div className="text-[8px] text-mutedCustom font-sans">累積</div>
+            </button>
           </div>
         </div>
       );
@@ -4878,7 +5290,6 @@
                 onDoubleTap={() => setIsLandscape(true)}
                 blockUntilRef={blockClockUntilRef}
               />
-              <div className="text-[8px] leading-none pr-1" style={{ color: colors.muted }}>v13+GPS</div>
             </div>
           </div>
 
@@ -4941,6 +5352,10 @@
               boxSizing: "border-box"
             }}
           >
+            {/* 帯の左隅にバージョンラベルを小さく表示（帯の高さは変えない。スワイプ判定はゾーン内判定なのでラベル上からでも効く） */}
+            <div className="shrink-0 pl-2 flex items-center">
+              <div className="text-[8px] leading-none whitespace-nowrap" style={{ color: colors.muted }}>v13+GPS・LAP2 v5</div>
+            </div>
             <div className="flex-1 flex items-center justify-center">
               <div ref={tabStripInnerRef} className="flex items-center gap-[6px]">
               {tabItems.map(tab => {
