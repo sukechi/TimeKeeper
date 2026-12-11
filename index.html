@@ -4130,6 +4130,1193 @@ function TimerManager(_ref0) {
     }
   }));
 }
+// ===== SWレース計測モード / CALC現場計算（2026-12-12追加） =====
+// 純粋関数群（テスト対象）。既存の保存キー・表示には触れない。
+function raceRankAthletes(list) {
+  return list.slice().sort(function (a, b) {
+    var la = a.splits.length,
+      lb = b.splits.length;
+    if (lb !== la) return lb - la;
+    if (la === 0) return a.bib - b.bib;
+    return a.splits[la - 1] - b.splits[lb - 1];
+  });
+}
+function raceSegmentMs(athlete, i) {
+  return i === 0 ? athlete.splits[0] : athlete.splits[i] - athlete.splits[i - 1];
+}
+function raceGapMs(ranked, athlete) {
+  if (!ranked.length || !athlete.splits.length) return null;
+  var leader = ranked[0];
+  if (leader.id === athlete.id) return 0;
+  var idx = athlete.splits.length - 1;
+  if (leader.splits.length > idx) return athlete.splits[idx] - leader.splits[idx];
+  return null;
+}
+function raceParseAthleteLines(text, existingBibs) {
+  var seen = {};
+  (existingBibs || []).forEach(function (b) {
+    seen[b] = true;
+  });
+  var out = [];
+  String(text || "").split(/\r?\n/).forEach(function (line) {
+    var s = line.trim();
+    if (!s) return;
+    var m = s.match(/^(\d+)[\s,\t、]+(.+)$/) || s.match(/^(\d+)$/);
+    if (!m) return;
+    var bib = parseInt(m[1], 10);
+    if (!isFinite(bib) || seen[bib]) return;
+    seen[bib] = true;
+    out.push({
+      bib: bib,
+      name: (m[2] || "").trim() || "選手" + bib
+    });
+  });
+  return out;
+}
+function raceResultText(ranked, elapsedMs) {
+  var lines = ["レース計測結果（計測時間 " + formatFullHMS(elapsedMs) + "）"];
+  ranked.forEach(function (a, ri) {
+    var n = a.splits.length;
+    if (!n) {
+      lines.push(ri + 1 + "位 ゼッケン" + a.bib + " " + a.name + " 記録なし");
+      return;
+    }
+    var segs = a.splits.map(function (_, i) {
+      return formatFullHMS(raceSegmentMs(a, i));
+    }).join(" / ");
+    lines.push(ri + 1 + "位 ゼッケン" + a.bib + " " + a.name + " 通過" + n + "回 合計" + formatFullHMS(a.splits[n - 1]) + " 区間 " + segs);
+  });
+  return lines.join("\n");
+}
+function raceResultCsv(ranked) {
+  var maxSeg = 0;
+  ranked.forEach(function (a) {
+    if (a.splits.length > maxSeg) maxSeg = a.splits.length;
+  });
+  var head = ["順位", "ゼッケン", "名前", "通過回数", "合計"];
+  for (var i = 1; i <= maxSeg; i++) head.push("区間" + i);
+  var rows = [head.join(",")];
+  ranked.forEach(function (a, ri) {
+    var n = a.splits.length;
+    var cells = [ri + 1, a.bib, '"' + String(a.name).replace(/"/g, '""') + '"', n, n ? formatFullHMS(a.splits[n - 1]) : ""];
+    for (var j = 0; j < maxSeg; j++) cells.push(j < n ? formatFullHMS(raceSegmentMs(a, j)) : "");
+    rows.push(cells.join(","));
+  });
+  return rows.join("\n");
+}
+function fcPaceSecPerKm(distKm, totalSec) {
+  return distKm > 0 ? totalSec / distKm : NaN;
+}
+function fcTimeSec(paceSec, distKm) {
+  return paceSec * distKm;
+}
+function fcDistKm(paceSec, totalSec) {
+  return paceSec > 0 ? totalSec / paceSec : NaN;
+}
+function fcFmtPace(secPerKm) {
+  if (!isFinite(secPerKm) || secPerKm < 0) return "--:--/km";
+  var total = Math.round(secPerKm);
+  return Math.floor(total / 60) + ":" + pad(total % 60) + "/km";
+}
+function fcParseTimeText(text) {
+  var s = String(text || "").trim();
+  if (!s) return NaN;
+  if (s.indexOf(":") >= 0) {
+    var parts = s.split(":").map(function (p) {
+      return parseFloat(p);
+    });
+    if (parts.some(function (p) {
+      return !isFinite(p) || p < 0;
+    })) return NaN;
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return NaN;
+  }
+  var v = parseFloat(s);
+  return isFinite(v) && v >= 0 ? v * 60 : NaN; // 数字だけは「分」として読む
+}
+function fcParsePaceText(text) {
+  var s = String(text || "").trim();
+  if (!s) return NaN;
+  if (s.indexOf(":") >= 0) {
+    var parts = s.split(":").map(function (p) {
+      return parseFloat(p);
+    });
+    if (parts.length !== 2 || parts.some(function (p) {
+      return !isFinite(p) || p < 0;
+    })) return NaN;
+    return parts[0] * 60 + parts[1];
+  }
+  var v = parseFloat(s);
+  return isFinite(v) && v >= 0 ? v * 60 : NaN; // 数字だけは「分/km」
+}
+function fcPredictFinishSec(passDist, passSec, totalDist, prevDist, prevSec, useRecent) {
+  if (!(passDist > 0) || !(totalDist > passDist) || !isFinite(passSec)) return NaN;
+  var pace = passSec / passDist;
+  if (useRecent && prevDist > 0 && prevDist < passDist && isFinite(prevSec) && prevSec < passSec) {
+    pace = (passSec - prevSec) / (passDist - prevDist);
+  }
+  return passSec + pace * (totalDist - passDist);
+}
+function fcGateCalc(gateDist, gateLimitSec, curDist, curSec) {
+  if (!(gateDist > curDist) || !(curDist > 0) || !isFinite(gateLimitSec) || !isFinite(curSec)) return null;
+  var remainDist = gateDist - curDist;
+  var remainTime = gateLimitSec - curSec;
+  var curPace = curSec / curDist;
+  var arrival = curSec + curPace * remainDist;
+  return {
+    remainDist: remainDist,
+    neededPace: remainTime > 0 ? remainTime / remainDist : NaN,
+    curPace: curPace,
+    arrivalSec: arrival,
+    marginSec: gateLimitSec - arrival
+  };
+}
+if (typeof window !== "undefined") {
+  window.__tkRaceTest = {
+    raceRankAthletes: raceRankAthletes,
+    raceSegmentMs: raceSegmentMs,
+    raceGapMs: raceGapMs,
+    raceParseAthleteLines: raceParseAthleteLines,
+    raceResultText: raceResultText,
+    raceResultCsv: raceResultCsv,
+    fcPaceSecPerKm: fcPaceSecPerKm,
+    fcTimeSec: fcTimeSec,
+    fcDistKm: fcDistKm,
+    fcFmtPace: fcFmtPace,
+    fcParseTimeText: fcParseTimeText,
+    fcParsePaceText: fcParsePaceText,
+    fcPredictFinishSec: fcPredictFinishSec,
+    fcGateCalc: fcGateCalc
+  };
+}
+function RaceManager({
+  isActive
+}) {
+  const emptyState = {
+    athletes: [],
+    pending: [],
+    history: [],
+    clock: {
+      running: false,
+      accumulated: 0,
+      startedAt: null
+    },
+    selectedId: null
+  };
+  const [race, setRace] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("tk_sw_race_v1") || "null");
+      if (saved && Array.isArray(saved.athletes) && saved.clock) {
+        return {
+          athletes: saved.athletes,
+          pending: Array.isArray(saved.pending) ? saved.pending : [],
+          history: Array.isArray(saved.history) ? saved.history : [],
+          clock: saved.clock,
+          selectedId: saved.selectedId || null
+        };
+      }
+    } catch (_) {}
+    return emptyState;
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("tk_sw_race_v1", JSON.stringify(race));
+    } catch (_) {}
+  }, [race]);
+  const [newBib, setNewBib] = useState("");
+  const [newName, setNewName] = useState("");
+  const [importText, setImportText] = useState("");
+  const [resetArmed, setResetArmed] = useState(false);
+  const [deleteArmedId, setDeleteArmedId] = useState(null);
+  const [copyDone, setCopyDone] = useState("");
+  const [showResult, setShowResult] = useState(false);
+  const clock = race.clock;
+  const elapsed = clock.accumulated + (clock.running && clock.startedAt ? Date.now() - clock.startedAt : 0);
+  useLowPowerTrigger(clock.running ? "high" : "none");
+
+  // 計測中は画面を点けたままにする（対応ブラウザのみ）
+  useEffect(() => {
+    if (!isActive || !clock.running || !navigator.wakeLock) return;
+    let lock = null;
+    let cancelled = false;
+    navigator.wakeLock.request("screen").then(w => {
+      if (cancelled) {
+        try {
+          w.release();
+        } catch (_) {}
+      } else lock = w;
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (lock) {
+        try {
+          lock.release();
+        } catch (_) {}
+      }
+    };
+  }, [isActive, clock.running]);
+  const ranked = raceRankAthletes(race.athletes);
+  const selected = race.athletes.find(a => a.id === race.selectedId) || null;
+  const selectedRank = selected ? ranked.findIndex(a => a.id === selected.id) + 1 : 0;
+  const toggleClock = () => {
+    setRace(prev => {
+      const c = prev.clock;
+      if (c.running) {
+        return {
+          ...prev,
+          clock: {
+            running: false,
+            accumulated: c.accumulated + (Date.now() - c.startedAt),
+            startedAt: null
+          }
+        };
+      }
+      return {
+        ...prev,
+        clock: {
+          running: true,
+          accumulated: c.accumulated,
+          startedAt: Date.now()
+        }
+      };
+    });
+  };
+  const nowElapsed = state => state.clock.accumulated + (state.clock.running && state.clock.startedAt ? Date.now() - state.clock.startedAt : 0);
+  const recordPass = athlete => {
+    setRace(prev => {
+      const t = nowElapsed(prev);
+      return {
+        ...prev,
+        athletes: prev.athletes.map(a => a.id === athlete.id ? {
+          ...a,
+          splits: a.splits.concat([t])
+        } : a),
+        history: prev.history.concat([{
+          type: "pass",
+          athleteId: athlete.id,
+          t: t
+        }]),
+        selectedId: athlete.id
+      };
+    });
+  };
+  const recordPending = () => {
+    setRace(prev => {
+      const t = nowElapsed(prev);
+      return {
+        ...prev,
+        pending: prev.pending.concat([t]),
+        history: prev.history.concat([{
+          type: "pending",
+          t: t
+        }])
+      };
+    });
+  };
+  const assignPending = (idx, athlete) => {
+    setRace(prev => {
+      const t = prev.pending[idx];
+      if (typeof t !== "number") return prev;
+      return {
+        ...prev,
+        pending: prev.pending.filter((_, i) => i !== idx),
+        athletes: prev.athletes.map(a => a.id === athlete.id ? {
+          ...a,
+          splits: a.splits.concat([t]).sort((x, y) => x - y)
+        } : a),
+        history: prev.history.concat([{
+          type: "assign",
+          athleteId: athlete.id,
+          t: t
+        }]),
+        selectedId: athlete.id
+      };
+    });
+  };
+  const undoLast = () => {
+    setRace(prev => {
+      if (!prev.history.length) return prev;
+      const h = prev.history[prev.history.length - 1];
+      let athletes = prev.athletes;
+      let pending = prev.pending;
+      if (h.type === "pass" || h.type === "assign") {
+        athletes = prev.athletes.map(a => {
+          if (a.id !== h.athleteId) return a;
+          const splits = a.splits.slice();
+          const i = splits.lastIndexOf(h.t);
+          if (i >= 0) splits.splice(i, 1);
+          return {
+            ...a,
+            splits: splits
+          };
+        });
+      }
+      if (h.type === "pending") {
+        const j = pending.lastIndexOf(h.t);
+        if (j >= 0) pending = pending.filter((_, i) => i !== j);
+      }
+      if (h.type === "assign") pending = pending.concat([h.t]).sort((x, y) => x - y);
+      return {
+        ...prev,
+        athletes: athletes,
+        pending: pending,
+        history: prev.history.slice(0, -1)
+      };
+    });
+  };
+  const addAthlete = () => {
+    const bib = parseInt(newBib, 10);
+    if (!isFinite(bib)) return;
+    if (race.athletes.some(a => a.bib === bib)) return;
+    const athlete = {
+      id: "r" + Date.now() + "_" + bib,
+      bib: bib,
+      name: newName.trim() || "選手" + bib,
+      splits: []
+    };
+    setRace(prev => ({
+      ...prev,
+      athletes: prev.athletes.concat([athlete])
+    }));
+    setNewBib("");
+    setNewName("");
+  };
+  const importAthletes = () => {
+    const parsed = raceParseAthleteLines(importText, race.athletes.map(a => a.bib));
+    if (!parsed.length) return;
+    const added = parsed.map((p, i) => ({
+      id: "r" + Date.now() + "_" + i + "_" + p.bib,
+      bib: p.bib,
+      name: p.name,
+      splits: []
+    }));
+    setRace(prev => ({
+      ...prev,
+      athletes: prev.athletes.concat(added)
+    }));
+    setImportText("");
+  };
+  const deleteAthlete = athlete => {
+    if (deleteArmedId !== athlete.id) {
+      setDeleteArmedId(athlete.id);
+      return;
+    }
+    setDeleteArmedId(null);
+    setRace(prev => ({
+      ...prev,
+      athletes: prev.athletes.filter(a => a.id !== athlete.id),
+      history: prev.history.filter(h => h.athleteId !== athlete.id),
+      selectedId: prev.selectedId === athlete.id ? null : prev.selectedId
+    }));
+  };
+  const resetRace = () => {
+    if (!resetArmed) {
+      setResetArmed(true);
+      return;
+    }
+    setResetArmed(false);
+    setRace(prev => ({
+      ...prev,
+      pending: [],
+      history: [],
+      clock: {
+        running: false,
+        accumulated: 0,
+        startedAt: null
+      },
+      athletes: prev.athletes.map(a => ({
+        ...a,
+        splits: []
+      }))
+    }));
+  };
+  const copyText = (text, tag) => {
+    try {
+      const tempInput = document.createElement("textarea");
+      tempInput.setAttribute("readonly", "");
+      tempInput.style.position = "absolute";
+      tempInput.style.left = "-9999px";
+      tempInput.value = text;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand("copy");
+      document.body.removeChild(tempInput);
+    } catch (_) {}
+    setCopyDone(tag);
+    setTimeout(() => setCopyDone(""), 2000);
+  };
+  const btnBase = {
+    minHeight: 52,
+    borderRadius: 10,
+    border: "1px solid " + colors.border,
+    background: colors.surface,
+    color: colors.white,
+    fontSize: 15,
+    fontWeight: 700,
+    fontFamily: colors.sans,
+    padding: "8px 10px",
+    cursor: "pointer"
+  };
+  const inputStyle = {
+    background: colors.surface,
+    color: colors.white,
+    border: "1px solid " + colors.border,
+    borderRadius: 8,
+    padding: "10px 8px",
+    fontSize: 16,
+    width: "100%",
+    boxSizing: "border-box"
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "h-full flex flex-col overflow-hidden",
+    style: {
+      padding: "8px 10px",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: colors.card,
+      border: "1px solid " + (clock.running ? colors.green + "55" : colors.border),
+      borderRadius: 14,
+      padding: "8px 10px",
+      textAlign: "center",
+      flexShrink: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 10,
+      letterSpacing: 2,
+      color: colors.muted,
+      fontFamily: colors.sans,
+      fontWeight: 700
+    }
+  }, "レース計測"), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "race-clock",
+    style: {
+      fontFamily: colors.mono,
+      fontSize: "clamp(40px,12vw,64px)",
+      lineHeight: 1.05,
+      color: clock.running ? colors.green : colors.white
+    }
+  }, formatTimeMs(elapsed)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginTop: 6
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-start-btn",
+    onClick: toggleClock,
+    style: {
+      ...btnBase,
+      flex: 2,
+      background: clock.running ? colors.surface : colors.green,
+      color: clock.running ? colors.white : "#06280f",
+      borderColor: colors.green
+    }
+  }, clock.running ? "停止" : elapsed > 0 ? "再開" : "スタート"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-pending-btn",
+    onClick: recordPending,
+    style: {
+      ...btnBase,
+      flex: 2,
+      background: colors.amber,
+      color: "#111",
+      borderColor: colors.amber
+    }
+  }, "時刻だけ記録"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-undo-btn",
+    onClick: undoLast,
+    disabled: !race.history.length,
+    style: {
+      ...btnBase,
+      flex: 1,
+      opacity: race.history.length ? 1 : 0.35
+    }
+  }, "取り消し"))), selected && /*#__PURE__*/React.createElement("div", {
+    "data-testid": "race-big-selected",
+    style: {
+      background: colors.card,
+      border: "1px solid " + colors.amber,
+      borderRadius: 14,
+      padding: "8px 10px",
+      textAlign: "center",
+      flexShrink: 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 24,
+      fontWeight: 800,
+      color: colors.white
+    }
+  }, selectedRank, "位 #", selected.bib, " ", selected.name), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontFamily: colors.mono,
+      fontSize: 17,
+      color: colors.mutedLight
+    }
+  }, "通過 ", selected.splits.length, "回", selected.splits.length > 0 && " ｜ 合計 " + formatFullHMS(selected.splits[selected.splits.length - 1]), selected.splits.length > 0 && " ｜ 区間 " + formatFullHMS(raceSegmentMs(selected, selected.splits.length - 1)), raceGapMs(ranked, selected) > 0 && " ｜ 先頭差 +" + formatFullHMS(raceGapMs(ranked, selected)))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minHeight: 0,
+      overflowY: "auto",
+      display: "flex",
+      flexDirection: "column",
+      gap: 6
+    }
+  }, race.pending.map((t, idx) => /*#__PURE__*/React.createElement("div", {
+    key: "p" + idx,
+    "data-testid": "race-pending-item",
+    style: {
+      background: "#241a08",
+      border: "1px solid " + colors.amber,
+      borderRadius: 10,
+      padding: "8px 10px"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 700,
+      color: colors.amber,
+      fontSize: 14
+    }
+  }, "未割り当て ", formatFullHMS(t), " — 誰の通過？"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginTop: 6
+    }
+  }, race.athletes.map(a => /*#__PURE__*/React.createElement("button", {
+    key: a.id,
+    "data-testid": "race-assign-btn",
+    "data-bib": a.bib,
+    onClick: () => assignPending(idx, a),
+    style: {
+      ...btnBase,
+      minHeight: 44,
+      fontSize: 14
+    }
+  }, "#", a.bib, " ", a.name))))), ranked.map((a, ri) => {
+    const n = a.splits.length;
+    const gap = raceGapMs(ranked, a);
+    const isSel = race.selectedId === a.id;
+    return /*#__PURE__*/React.createElement("div", {
+      key: a.id,
+      "data-testid": "race-athlete-row",
+      "data-bib": a.bib,
+      onClick: () => setRace(prev => ({
+        ...prev,
+        selectedId: a.id
+      })),
+      style: {
+        display: "flex",
+        alignItems: "center",
+        gap: 8,
+        background: colors.card,
+        border: "1px solid " + (isSel ? colors.amber : colors.border),
+        borderRadius: 12,
+        padding: "8px",
+        cursor: "pointer"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        width: 52,
+        textAlign: "center",
+        background: colors.surface,
+        borderRadius: 10,
+        padding: "10px 0",
+        fontSize: 24,
+        fontWeight: 800,
+        color: colors.white,
+        flexShrink: 0
+      }
+    }, a.bib), /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 0
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 17,
+        fontWeight: 700,
+        color: ri === 0 && n ? colors.green : colors.white
+      }
+    }, ri + 1, "位 ", a.name), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontFamily: colors.mono,
+        fontSize: 12,
+        color: colors.mutedLight
+      }
+    }, "通過", n, "回", n ? " ｜ " + formatFullHMS(a.splits[n - 1]) : "", n ? " ｜ 区間 " + formatFullHMS(raceSegmentMs(a, n - 1)) : "", gap > 0 ? " ｜ 先頭差 +" + formatFullHMS(gap) : "")), /*#__PURE__*/React.createElement("button", {
+      "data-testid": "race-pass-btn",
+      "data-bib": a.bib,
+      onClick: e => {
+        e.stopPropagation();
+        recordPass(a);
+      },
+      style: {
+        minWidth: 88,
+        minHeight: 60,
+        fontSize: 18,
+        fontWeight: 800,
+        borderRadius: 12,
+        border: "none",
+        background: colors.amber,
+        color: "#111",
+        cursor: "pointer",
+        flexShrink: 0
+      }
+    }, "通過"));
+  }), race.athletes.length === 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: colors.muted,
+      fontSize: 14,
+      textAlign: "center",
+      padding: 12
+    }
+  }, "選手を登録してね（下の欄から追加、または貼り付け取り込み）"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: colors.card,
+      border: "1px solid " + colors.border,
+      borderRadius: 12,
+      padding: "10px"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: colors.mutedLight,
+      marginBottom: 6
+    }
+  }, "選手登録"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    "data-testid": "race-add-bib",
+    type: "number",
+    inputMode: "numeric",
+    placeholder: "ゼッケン",
+    value: newBib,
+    onChange: e => setNewBib(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 2
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    "data-testid": "race-add-name",
+    type: "text",
+    placeholder: "名前",
+    value: newName,
+    onChange: e => setNewName(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-add-btn",
+    onClick: addAthlete,
+    style: {
+      ...btnBase,
+      flex: 1
+    }
+  }, "追加")), /*#__PURE__*/React.createElement("textarea", {
+    "data-testid": "race-import-text",
+    placeholder: "貼り付け取り込み（1行に「番号 名前」）\n101 田中\n102 佐藤",
+    value: importText,
+    onChange: e => setImportText(e.target.value),
+    style: {
+      ...inputStyle,
+      minHeight: 64,
+      marginTop: 6,
+      fontSize: 14
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-import-btn",
+    onClick: importAthletes,
+    style: {
+      ...btnBase,
+      width: "100%",
+      marginTop: 6
+    }
+  }, "貼り付けを取り込む"), race.athletes.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      marginTop: 8
+    }
+  }, race.athletes.map(a => /*#__PURE__*/React.createElement("button", {
+    key: a.id,
+    "data-testid": "race-delete-btn",
+    "data-bib": a.bib,
+    onClick: () => deleteAthlete(a),
+    style: {
+      ...btnBase,
+      minHeight: 40,
+      fontSize: 13,
+      color: deleteArmedId === a.id ? colors.red : colors.mutedLight,
+      borderColor: deleteArmedId === a.id ? colors.red : colors.border
+    }
+  }, deleteArmedId === a.id ? "#" + a.bib + " を消す？" : "#" + a.bib + " 削除")))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      background: colors.card,
+      border: "1px solid " + colors.border,
+      borderRadius: 12,
+      padding: "10px"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-copy-text-btn",
+    onClick: () => copyText(raceResultText(ranked, elapsed), "text"),
+    style: {
+      ...btnBase,
+      flex: 1,
+      background: colors.green,
+      color: "#06280f",
+      borderColor: colors.green
+    }
+  }, copyDone === "text" ? "✓ コピー済" : "結果テキストをコピー"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-copy-csv-btn",
+    onClick: () => copyText(raceResultCsv(ranked), "csv"),
+    style: {
+      ...btnBase,
+      flex: 1
+    }
+  }, copyDone === "csv" ? "✓ コピー済" : "CSVをコピー"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-show-result-btn",
+    onClick: () => setShowResult(v => !v),
+    style: {
+      ...btnBase,
+      flex: 1
+    }
+  }, showResult ? "結果を閉じる" : "結果を見る")), race.pending.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: colors.amber,
+      fontSize: 13,
+      marginTop: 6
+    }
+  }, "未割り当ての記録が ", race.pending.length, " 件あるよ"), showResult && /*#__PURE__*/React.createElement("textarea", {
+    "data-testid": "race-result-text",
+    readOnly: true,
+    value: raceResultText(ranked, elapsed),
+    style: {
+      ...inputStyle,
+      minHeight: 120,
+      marginTop: 6,
+      fontSize: 13,
+      fontFamily: colors.mono
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "race-reset-btn",
+    onClick: resetRace,
+    style: {
+      ...btnBase,
+      width: "100%",
+      marginTop: 8,
+      color: resetArmed ? colors.red : colors.mutedLight,
+      borderColor: resetArmed ? colors.red : colors.border
+    }
+  }, resetArmed ? "記録を全部消す？（選手リストは残る）" : "リセット（記録を消す）"))));
+}
+function FieldCalcManager({
+  isActive,
+  setClipboardVal
+}) {
+  const [mode, setMode] = useState("pace");
+  const [solveFor, setSolveFor] = useState("pace");
+  const [distKm, setDistKm] = useState("42.195");
+  const [timeText, setTimeText] = useState("3:00:00");
+  const [paceText, setPaceText] = useState("4:16");
+  const [passDist, setPassDist] = useState("30");
+  const [passTime, setPassTime] = useState("2:10:00");
+  const [prevDist, setPrevDist] = useState("25");
+  const [prevTime, setPrevTime] = useState("1:48:00");
+  const [totalDist, setTotalDist] = useState("42.195");
+  const [paceBasis, setPaceBasis] = useState("avg");
+  const [gateDist, setGateDist] = useState("35");
+  const [gateLimit, setGateLimit] = useState("4:30:00");
+  const [curDist, setCurDist] = useState("30");
+  const [curTime, setCurTime] = useState("3:40:00");
+  const [copyDone, setCopyDone] = useState(false);
+  const num = v => {
+    const n = parseFloat(v);
+    return isFinite(n) ? n : NaN;
+  };
+  const btnBase = {
+    minHeight: 48,
+    borderRadius: 10,
+    border: "1px solid " + colors.border,
+    background: colors.surface,
+    color: colors.white,
+    fontSize: 14,
+    fontWeight: 700,
+    fontFamily: colors.sans,
+    padding: "8px 10px",
+    cursor: "pointer"
+  };
+  const chip = on => ({
+    ...btnBase,
+    flex: 1,
+    background: on ? colors.amber : colors.surface,
+    color: on ? "#111" : colors.white,
+    borderColor: on ? colors.amber : colors.border
+  });
+  const inputStyle = {
+    background: colors.surface,
+    color: colors.white,
+    border: "1px solid " + colors.border,
+    borderRadius: 8,
+    padding: "10px 8px",
+    fontSize: 16,
+    width: "100%",
+    boxSizing: "border-box"
+  };
+  const label = {
+    fontSize: 12,
+    color: colors.mutedLight,
+    marginBottom: 4,
+    fontFamily: colors.sans,
+    fontWeight: 700
+  };
+  const outBox = {
+    background: colors.card,
+    border: "1px solid " + colors.border,
+    borderRadius: 12,
+    padding: "12px",
+    fontSize: 16,
+    lineHeight: 1.8,
+    color: colors.white
+  };
+  const big = {
+    fontFamily: colors.mono,
+    fontSize: 24,
+    color: colors.green
+  };
+  let paceOut = null;
+  if (solveFor === "pace") {
+    const p = fcPaceSecPerKm(num(distKm), fcParseTimeText(timeText));
+    paceOut = /*#__PURE__*/React.createElement("div", null, "ペース ", /*#__PURE__*/React.createElement("span", {
+      style: big
+    }, fcFmtPace(p)), isFinite(p) && p > 0 ? "（速度 " + (3600 / p).toFixed(1) + " km/h）" : "");
+  } else if (solveFor === "time") {
+    const t = fcTimeSec(fcParsePaceText(paceText), num(distKm));
+    paceOut = /*#__PURE__*/React.createElement("div", null, "タイム ", /*#__PURE__*/React.createElement("span", {
+      style: big
+    }, isFinite(t) ? formatFullHMS(t * 1000) : "--:--:--"));
+  } else {
+    const d = fcDistKm(fcParsePaceText(paceText), fcParseTimeText(timeText));
+    paceOut = /*#__PURE__*/React.createElement("div", null, "距離 ", /*#__PURE__*/React.createElement("span", {
+      style: big
+    }, isFinite(d) ? d.toFixed(2) + " km" : "-- km"));
+  }
+  const predSec = fcPredictFinishSec(num(passDist), fcParseTimeText(passTime), num(totalDist), num(prevDist), fcParseTimeText(prevTime), paceBasis === "recent");
+  const predPace = paceBasis === "recent" && num(prevDist) > 0 && num(prevDist) < num(passDist) ? (fcParseTimeText(passTime) - fcParseTimeText(prevTime)) / (num(passDist) - num(prevDist)) : fcPaceSecPerKm(num(passDist), fcParseTimeText(passTime));
+  const gate = fcGateCalc(num(gateDist), fcParseTimeText(gateLimit), num(curDist), fcParseTimeText(curTime));
+  const copyPredicted = () => {
+    if (!isFinite(predSec)) return;
+    const six = formatTo6Digits(predSec * 1000);
+    try {
+      const tempInput = document.createElement("input");
+      tempInput.setAttribute("readonly", "");
+      tempInput.style.position = "absolute";
+      tempInput.style.left = "-9999px";
+      tempInput.value = six;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand("copy");
+      document.body.removeChild(tempInput);
+    } catch (_) {}
+    if (setClipboardVal) setClipboardVal(six);
+    setCopyDone(true);
+    setTimeout(() => setCopyDone(false), 2000);
+  };
+  return /*#__PURE__*/React.createElement("div", {
+    className: "h-full flex flex-col overflow-hidden",
+    style: {
+      padding: "8px 10px",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexShrink: 0
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-mode-pace",
+    onClick: () => setMode("pace"),
+    style: chip(mode === "pace")
+  }, "ペース計算"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-mode-predict",
+    onClick: () => setMode("predict"),
+    style: chip(mode === "predict")
+  }, "ゴール予測"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-mode-gate",
+    onClick: () => setMode("gate"),
+    style: chip(mode === "gate")
+  }, "関門逆算")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minHeight: 0,
+      overflowY: "auto",
+      display: "flex",
+      flexDirection: "column",
+      gap: 8
+    }
+  }, mode === "pace" && /*#__PURE__*/React.createElement("div", {
+    style: outBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-solve-pace",
+    onClick: () => setSolveFor("pace"),
+    style: chip(solveFor === "pace")
+  }, "ペースを求める"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-solve-time",
+    onClick: () => setSolveFor("time"),
+    style: chip(solveFor === "time")
+  }, "タイムを求める"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-solve-dist",
+    onClick: () => setSolveFor("dist"),
+    style: chip(solveFor === "dist")
+  }, "距離を求める")), solveFor !== "dist" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "距離 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: distKm,
+    onChange: e => setDistKm(e.target.value),
+    style: inputStyle
+  })), solveFor !== "time" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "タイム（例 1:32:10、数字だけは分）"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-time",
+    type: "text",
+    inputMode: "decimal",
+    value: timeText,
+    onChange: e => setTimeText(e.target.value),
+    style: inputStyle
+  })), solveFor !== "pace" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "ペース（例 4:30 ＝ 4分30秒/km）"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-pace",
+    type: "text",
+    inputMode: "decimal",
+    value: paceText,
+    onChange: e => setPaceText(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-pace-out"
+  }, paceOut)), mode === "predict" && /*#__PURE__*/React.createElement("div", {
+    style: outBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-basis-avg",
+    onClick: () => setPaceBasis("avg"),
+    style: chip(paceBasis === "avg")
+  }, "平均ペース"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-basis-recent",
+    onClick: () => setPaceBasis("recent"),
+    style: chip(paceBasis === "recent")
+  }, "直近ペース")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "通過距離 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-pass-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: passDist,
+    onChange: e => setPassDist(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "通過タイム"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-pass-time",
+    type: "text",
+    inputMode: "decimal",
+    value: passTime,
+    onChange: e => setPassTime(e.target.value),
+    style: inputStyle
+  })), paceBasis === "recent" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "前回通過 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-prev-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: prevDist,
+    onChange: e => setPrevDist(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "前回タイム"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-prev-time",
+    type: "text",
+    inputMode: "decimal",
+    value: prevTime,
+    onChange: e => setPrevTime(e.target.value),
+    style: inputStyle
+  }))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "全距離 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-total-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: totalDist,
+    onChange: e => setTotalDist(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-predict-out"
+  }, /*#__PURE__*/React.createElement("div", null, "予測ゴール ", /*#__PURE__*/React.createElement("span", {
+    style: big
+  }, isFinite(predSec) ? formatFullHMS(predSec * 1000) : "--:--:--")), /*#__PURE__*/React.createElement("div", null, "使ったペース ", fcFmtPace(predPace), isFinite(predSec) ? " ｜ 残り " + formatFullHMS((predSec - fcParseTimeText(passTime)) * 1000) : "")), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-copy-predict",
+    onClick: copyPredicted,
+    style: {
+      ...btnBase,
+      width: "100%",
+      marginTop: 8,
+      background: colors.green,
+      color: "#06280f",
+      borderColor: colors.green
+    }
+  }, copyDone ? "✓ コピー済" : "予測タイムをコピー（CD/TMへ貼れる）")), mode === "gate" && /*#__PURE__*/React.createElement("div", {
+    style: outBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "関門までの距離 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-gate-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: gateDist,
+    onChange: e => setGateDist(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "関門の制限（スタートからの経過）"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-gate-limit",
+    type: "text",
+    inputMode: "decimal",
+    value: gateLimit,
+    onChange: e => setGateLimit(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "現在地 km"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-cur-dist",
+    type: "number",
+    inputMode: "decimal",
+    step: "0.001",
+    value: curDist,
+    onChange: e => setCurDist(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "現在の経過"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-cur-time",
+    type: "text",
+    inputMode: "decimal",
+    value: curTime,
+    onChange: e => setCurTime(e.target.value),
+    style: inputStyle
+  }))), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-gate-out"
+  }, gate ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", null, "必要なペース ", /*#__PURE__*/React.createElement("span", {
+    style: big
+  }, fcFmtPace(gate.neededPace), " 以内")), /*#__PURE__*/React.createElement("div", null, "今のペース ", fcFmtPace(gate.curPace), " ｜ 関門到着の予測 ", formatFullHMS(gate.arrivalSec * 1000)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: gate.marginSec >= 0 ? colors.green : colors.red,
+      fontWeight: 700
+    }
+  }, gate.marginSec >= 0 ? "余裕 " + formatFullHMS(gate.marginSec * 1000) : "不足 " + formatFullHMS(-gate.marginSec * 1000) + "（今のペースでは間に合わない）")) : /*#__PURE__*/React.createElement("div", null, "入力を確認してね"))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: colors.muted,
+      fontSize: 12
+    }
+  }, "現場計算はCALCタブのダブルタップで通常計算と切り替えるよ。TC変換と撮影容量は次回追加予定。")));
+}
 function StopwatchManager(_ref12) {
   var swState = _ref12.swState,
     setSwState = _ref12.setSwState,
@@ -5809,6 +6996,9 @@ function App() {
       }, tabId, !prev[tabId]);
     });
   };
+  // SWレース計測モード / CALC現場計算モード（タブアイコンのダブルタップで切替）
+  const [swRaceMode, setSwRaceMode] = useState(false);
+  const [calcFieldMode, setCalcFieldMode] = useState(false);
   // タブボタンのダブルタップ判定（表示中のCD/TMタブを350ms以内に2回タップしたらパネルを切り替える）。
   // 別タブへの通常タップ（切り替え）は従来どおりで、ダブルタップ判定には数えない。
   var lastTabTapRef = useRef({
@@ -5817,14 +7007,14 @@ function App() {
   });
   var handleTabButtonClick = function handleTabButtonClick(tabId) {
     var now = Date.now();
-    if (tabId === currentTab && (tabId === "cd" || tabId === "tm")) {
+    if (tabId === currentTab && (tabId === "cd" || tabId === "tm" || tabId === "sw" || tabId === "calc")) {
       var last = lastTabTapRef.current;
       if (last.id === tabId && now - last.at <= 350) {
         lastTabTapRef.current = {
           id: null,
           at: 0
         };
-        togglePanelHidden(tabId);
+        if (tabId === "cd" || tabId === "tm") togglePanelHidden(tabId);else if (tabId === "sw") setSwRaceMode(function (v) { return !v; });else if (tabId === "calc") setCalcFieldMode(function (v) { return !v; });
         return;
       }
       lastTabTapRef.current = {
@@ -6026,12 +7216,13 @@ function App() {
   }), tabItems.map(function (tab) {
     var isActive = currentTab === tab.id;
     var panelIsHidden = (tab.id === "cd" || tab.id === "tm") && panelHidden[tab.id];
+    var modeDot = panelIsHidden || tab.id === "sw" && swRaceMode || tab.id === "calc" && calcFieldMode;
     return /*#__PURE__*/React.createElement("button", {
       key: tab.id,
       onClick: function onClick() {
         return handleTabButtonClick(tab.id);
       },
-      "aria-label": panelIsHidden ? "".concat(tab.label, "\u30BF\u30D6\uFF08\u4F5C\u6210\u30D1\u30CD\u30EB\u975E\u8868\u793A\u4E2D\u3002\u30C0\u30D6\u30EB\u30BF\u30C3\u30D7\u3067\u8868\u793A\uFF09") : "".concat(tab.label, "\u30BF\u30D6"),
+      "aria-label": panelIsHidden ? "".concat(tab.label, "\u30BF\u30D6\uFF08\u4F5C\u6210\u30D1\u30CD\u30EB\u975E\u8868\u793A\u4E2D\u3002\u30C0\u30D6\u30EB\u30BF\u30C3\u30D7\u3067\u8868\u793A\uFF09") : tab.id === "sw" && swRaceMode ? "SWタブ（レース計測モード。ダブルタップで通常表示）" : tab.id === "calc" && calcFieldMode ? "CALCタブ（現場計算モード。ダブルタップで通常表示）" : "".concat(tab.label, "\u30BF\u30D6"),
       className: "tk-tab-btn relative z-10 flex flex-col items-center justify-center gap-[1px] w-[46px] h-[48px] px-[3px] bg-transparent border border-transparent rounded-[8px] text-[10px] tracking-[0.3px] font-sans transition-colors duration-200 active:scale-95",
       style: {
         color: isActive ? colors.amber : colors.muted,
@@ -6042,7 +7233,7 @@ function App() {
       className: "text-[17px] leading-none"
     }, tab.icon), /*#__PURE__*/React.createElement("span", {
       className: "leading-none"
-    }, tab.label), panelIsHidden && /*#__PURE__*/React.createElement("span", {
+    }, tab.label), modeDot && /*#__PURE__*/React.createElement("span", {
       className: "absolute bottom-[3px] left-1/2 -translate-x-1/2 w-[5px] h-[5px] rounded-full",
       style: {
         background: colors.amber
@@ -6117,6 +7308,9 @@ function App() {
       display: currentTab === "sw" ? "flex" : "none",
       animation: currentTab === "sw" ? tabAnimDir >= 0 ? "tabInFromRight .45s cubic-bezier(.22,1,.36,1) both" : "tabInFromLeft .45s cubic-bezier(.22,1,.36,1) both" : "none"
     }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 min-h-0 flex flex-col",
+    style: { display: swRaceMode ? "none" : "flex" }
   }, /*#__PURE__*/React.createElement(StopwatchManager, {
     swState: stopwatchState,
     setSwState: setStopwatchState,
@@ -6128,15 +7322,29 @@ function App() {
       });
     }
   })), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 min-h-0 flex flex-col",
+    style: { display: swRaceMode ? "flex" : "none" }
+  }, /*#__PURE__*/React.createElement(RaceManager, {
+    isActive: currentTab === "sw" && swRaceMode
+  }))), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 min-h-0 overflow-hidden flex flex-col",
     style: {
       display: currentTab === "calc" ? "flex" : "none",
       animation: currentTab === "calc" ? tabAnimDir >= 0 ? "tabInFromRight .45s cubic-bezier(.22,1,.36,1) both" : "tabInFromLeft .45s cubic-bezier(.22,1,.36,1) both" : "none"
     }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 min-h-0 flex flex-col",
+    style: { display: calcFieldMode ? "none" : "flex" }
   }, /*#__PURE__*/React.createElement(CalculatorManager, {
     setClipboardVal: setClipboardValue,
-    isActive: currentTab === "calc"
+    isActive: currentTab === "calc" && !calcFieldMode
   })), /*#__PURE__*/React.createElement("div", {
+    className: "flex-1 min-h-0 flex flex-col",
+    style: { display: calcFieldMode ? "flex" : "none" }
+  }, /*#__PURE__*/React.createElement(FieldCalcManager, {
+    isActive: currentTab === "calc" && calcFieldMode,
+    setClipboardVal: setClipboardValue
+  }))), /*#__PURE__*/React.createElement("div", {
     "data-tab-swipe-zone": "1",
     className: "tk-strip shrink-0 flex items-center border-t border-border bg-bg",
     style: {
@@ -6151,7 +7359,7 @@ function App() {
     style: {
       color: colors.muted
     }
-  }, "v13+GPS\u30FBLAP2 v8")), /*#__PURE__*/React.createElement("div", {
+  }, "v13+GPS\u30FBLAP2 v9")), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 flex items-center justify-center"
   }, /*#__PURE__*/React.createElement("div", {
     ref: tabStripInnerRef,
