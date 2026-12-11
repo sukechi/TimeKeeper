@@ -1,4 +1,4 @@
-// TimeKeeper Service Worker（本番 / v13+GPS・LAP2 v8、CDN同梱・完全オフライン対応）
+// TimeKeeper Service Worker（本番 / v13+GPS・LAP2 v10、CDN同梱・完全オフライン対応）
 // 方針（SW 恒常ルールに準拠）:
 // - キャッシュ削除は自アプリ接頭辞「tk-」の旧版だけに限定。他アプリのキャッシュには触れない。
 // - fetch では全体検索（caches.match）を使わず、自キャッシュだけを見る。
@@ -6,7 +6,7 @@
 // - 核資産のプリキャッシュは all-or-nothing（1つでも取れなければ install を失敗させ、中途半端なキャッシュを作らない）。
 // - OCR部品（Tesseract）は容量が大きいためベストエフォート（取れた分だけ入れる。初回利用時にもキャッシュされる）。
 // 注意: SW の中身かプリキャッシュ対象を変えたら CACHE_VERSION を上げること。ただし版上げは最大1日1回まで。
-const CACHE_VERSION = "tk-v13gps-v6";
+const CACHE_VERSION = "tk-v13gps-v7";
 const CACHE_PREFIX = "tk-";
 
 // 核資産（同一オリジンの同梱ファイル）: 全件そろうことが install 成功の条件

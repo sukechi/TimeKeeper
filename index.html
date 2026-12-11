@@ -120,6 +120,45 @@
         font-size: clamp(28px, 8vw, 34px) !important;
       }
     }
+
+    /* iPad半分画面・広いウィンドウ向け（v10）:
+       幅500px以上では画面の広さをタイマー数字の大きさに使う。
+       iPhone幅（500px未満）の表示・下部スワイプ帯・タブの高さは変えない */
+    @media (min-width: 500px) {
+      .tk-app-shell {
+        max-width: 640px !important;
+      }
+      .cd-card-h {
+        min-height: 114px !important;
+      }
+      .tm-card-h {
+        min-height: 124px !important;
+      }
+      .font-cd-digits {
+        font-size: clamp(36px, 11vw, 72px) !important;
+      }
+      .font-tm-digits {
+        font-size: clamp(42px, 11.5vw, 84px) !important;
+      }
+      .font-header-clock {
+        font-size: clamp(50px, 12vw, 84px) !important;
+      }
+      .tk-sw-main-digits {
+        font-size: clamp(70px, 14vw, 96px) !important;
+      }
+      .tk-race-clock {
+        font-size: clamp(64px, 13vw, 96px) !important;
+      }
+    }
+
+    /* 狭いウィンドウ（Slide Over・1/3分割）向け（v10）:
+       SWのGPS注意書きの左右余白を詰めて、文が細長く潰れないようにする */
+    @media (max-width: 400px) {
+      .tk-gps-note {
+        padding-left: 12px !important;
+        padding-right: 12px !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -4593,6 +4632,7 @@ function RaceManager({
     }
   }, "レース計測"), /*#__PURE__*/React.createElement("div", {
     "data-testid": "race-clock",
+    className: "tk-race-clock",
     style: {
       fontFamily: colors.mono,
       fontSize: "clamp(40px,12vw,64px)",
@@ -5828,7 +5868,7 @@ function StopwatchManager(_ref12) {
   }, /*#__PURE__*/React.createElement("span", {
     className: "font-mono text-[11px] text-mutedCustom tracking-[1px]"
   }, "LAP ", laps.length + 1), /*#__PURE__*/React.createElement("div", {
-    className: "font-mono text-[14vw] sm:text-[56px] tracking-[1px] leading-none transition-colors duration-300",
+    className: "font-mono text-[14vw] sm:text-[56px] tracking-[1px] leading-none transition-colors duration-300 tk-sw-main-digits",
     style: {
       color: running ? colors.green : currentLapTime > 0 ? colors.amber : colors.white
     }
@@ -5866,12 +5906,12 @@ function StopwatchManager(_ref12) {
   }, "\u524DLAP /km"), /*#__PURE__*/React.createElement("div", {
     className: "font-mono text-[22px] leading-[1.1] text-whiteCustom"
   }, gpsView.lastPaceStr))), gpsError ? /*#__PURE__*/React.createElement("div", {
-    className: "text-center font-sans text-[10px] mt-1 px-[70px]",
+    className: "text-center font-sans text-[10px] mt-1 px-[70px] tk-gps-note",
     style: {
       color: colors.red
     }
   }, gpsError) : gpsOn ? /*#__PURE__*/React.createElement("div", {
-    className: "text-center font-sans text-[9px] text-mutedCustom mt-1 px-[70px]"
+    className: "text-center font-sans text-[9px] text-mutedCustom mt-1 px-[70px] tk-gps-note"
   }, "\u753B\u9762\u3092\u6D88\u3059\u3068GPS\u304C\u6B62\u307E\u308A\u307E\u3059\uFF08\u6E2C\u4F4D\u4E2D\u306F\u753B\u9762\u3092\u3064\u3051\u305F\u307E\u307E\u306B\u3057\u3066\u304F\u3060\u3055\u3044\uFF09") : null)), gpsLaps.length > 0 && /*#__PURE__*/React.createElement("div", {
     className: "shrink-0 flex gap-1.5 overflow-x-auto no-scrollbar no-drag"
   }, _toConsumableArray(gpsLaps).reverse().map(function (lap) {
@@ -7193,7 +7233,7 @@ function App() {
     if (tabStripInnerRef.current) tabStripInnerRef.current.style.transform = "";
   };
   return /*#__PURE__*/React.createElement("div", {
-    className: "h-full bg-bg text-white font-sans w-full max-w-[440px] mx-auto flex flex-col overflow-hidden select-none",
+    className: "h-full bg-bg text-white font-sans w-full max-w-[440px] mx-auto flex flex-col overflow-hidden select-none tk-app-shell",
     onTouchStart: handleTabSwipeStart,
     onTouchMove: handleTabSwipeMove,
     onTouchEnd: handleTabSwipeEnd,
@@ -7359,7 +7399,7 @@ function App() {
     style: {
       color: colors.muted
     }
-  }, "v13+GPS\u30FBLAP2 v9")), /*#__PURE__*/React.createElement("div", {
+  }, "v13+GPS\u30FBLAP2 v10")), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 flex items-center justify-center"
   }, /*#__PURE__*/React.createElement("div", {
     ref: tabStripInnerRef,
