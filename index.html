@@ -1516,7 +1516,9 @@
       timers = [], 
       timeOffset = 0,
       quickWords,
-      setQuickWords
+      setQuickWords,
+      panelHidden = false,
+      onTogglePanel
     }) {
       const [inputVal, setInputVal] = useState("");
       const [labelVal, setLabelVal] = useState("");
@@ -1672,6 +1674,14 @@
 
       return (
         <div className="h-full flex flex-col p-[8px_10px] gap-1 overflow-hidden">
+          {panelHidden ? (
+            <button
+              onClick={onTogglePanel}
+              className="shrink-0 no-drag w-full rounded-lg border border-dashed border-border bg-card/60 py-[3px] text-[9px] font-sans text-mutedCustom cursor-pointer"
+            >
+              作成パネル非表示中（CDタブをダブルタップ、またはここをタップで表示）
+            </button>
+          ) : (
           <div className="bg-card rounded-xl p-[8px_10px] border border-border shrink-0 no-drag">
             {/* 2秒盗みボタンは最下部の帯（右下）へ移動した（v12） */}
 
@@ -1775,6 +1785,7 @@
               ))}
             </div>
           </div>
+          )}
 
           <div 
             ref={scrollContainerRef} 
@@ -2436,7 +2447,9 @@
       onOpenOutput, 
       timeOffset = 0,
       quickWords,
-      setQuickWords
+      setQuickWords,
+      panelHidden = false,
+      onTogglePanel
     }) {
       const [customInput, setCustomInput] = useState("");
       const [labelVal, setLabelVal] = useState("");
@@ -2821,6 +2834,14 @@
 
       return (
         <div className="h-full flex flex-col p-[8px_10px] gap-1 overflow-hidden">
+          {panelHidden ? (
+            <button
+              onClick={onTogglePanel}
+              className="shrink-0 no-drag w-full rounded-lg border border-dashed border-border bg-card/60 py-[3px] text-[9px] font-sans text-mutedCustom cursor-pointer"
+            >
+              作成パネル非表示中（TMタブをダブルタップ、またはここをタップで表示）
+            </button>
+          ) : (
           <div className="bg-card rounded-xl p-[8px_10px] border border-border shrink-0 no-drag">
             {/* 2秒盗みボタンは最下部の帯（右下）へ移動した（v12） */}
 
@@ -2944,6 +2965,7 @@
 
             {/* 6+7. キューシート読み取り／タイマーセットのボタンは、プリセット見出し行の右端（小型ボタン）へ移設した */}
           </div>
+          )}
 
           {/* 基準タイマー選択中インジケーター */}
           {refTimer && (
@@ -5110,6 +5132,45 @@
       const [isLandscape, setIsLandscape] = useState(false);
       const [showBlockAlert, setShowBlockAlert] = useState(false);
 
+      // 作成パネルの表示/非表示（CD/TMタブのアイコンをダブルタップで切り替え）。
+      // 非表示にすると、その分だけ登録タイマーのリストが広く使える。状態は保存して再読み込み後も維持する。
+      const [panelHidden, setPanelHidden] = useState(() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem("tk_panel_hidden_v1") || "null");
+          return {
+            cd: !!(saved && saved.cd),
+            tm: !!(saved && saved.tm)
+          };
+        } catch(_) {
+          return { cd: false, tm: false };
+        }
+      });
+      useEffect(() => {
+        try { localStorage.setItem("tk_panel_hidden_v1", JSON.stringify(panelHidden)); } catch(_) {}
+      }, [panelHidden]);
+      const togglePanelHidden = (tabId) => {
+        if (tabId !== "cd" && tabId !== "tm") return;
+        setPanelHidden(prev => ({ ...prev, [tabId]: !prev[tabId] }));
+      };
+      // タブボタンのダブルタップ判定（表示中のCD/TMタブを350ms以内に2回タップしたらパネルを切り替える）。
+      // 別タブへの通常タップ（切り替え）は従来どおりで、ダブルタップ判定には数えない。
+      const lastTabTapRef = useRef({ id: null, at: 0 });
+      const handleTabButtonClick = (tabId) => {
+        const now = Date.now();
+        if (tabId === currentTab && (tabId === "cd" || tabId === "tm")) {
+          const last = lastTabTapRef.current;
+          if (last.id === tabId && now - last.at <= 350) {
+            lastTabTapRef.current = { id: null, at: 0 };
+            togglePanelHidden(tabId);
+            return;
+          }
+          lastTabTapRef.current = { id: tabId, at: now };
+          return;
+        }
+        lastTabTapRef.current = { id: null, at: 0 };
+        switchTab(tabId);
+      };
+
       // 稼働状態の自動保存（再読み込み・タブ再生成のあとでも復帰できるように）
       // TMは endAt（終了絶対時刻）方式、SWは startedAt（開始絶対時刻）方式なので、
       // そのまま保存すれば止まっていた時間も含めて正確に復元できる
@@ -5266,18 +5327,27 @@
               />
               {tabItems.map(tab => {
                 const isActive = currentTab === tab.id;
+                const panelIsHidden = (tab.id === "cd" || tab.id === "tm") && panelHidden[tab.id];
                 return (
                   <button
                     key={tab.id}
-                    onClick={() => switchTab(tab.id)}
+                    onClick={() => handleTabButtonClick(tab.id)}
+                    aria-label={panelIsHidden ? `${tab.label}タブ（作成パネル非表示中。ダブルタップで表示）` : `${tab.label}タブ`}
                     className="tk-tab-btn relative z-10 flex flex-col items-center justify-center gap-[1px] w-[46px] h-[48px] px-[3px] bg-transparent border border-transparent rounded-[8px] text-[10px] tracking-[0.3px] font-sans transition-colors duration-200 active:scale-95"
                     style={{
                       color: isActive ? colors.amber : colors.muted,
-                      fontWeight: isActive ? 700 : 400
+                      fontWeight: isActive ? 700 : 400,
+                      touchAction: "manipulation"
                     }}
                   >
                     <span className="text-[17px] leading-none">{tab.icon}</span>
                     <span className="leading-none">{tab.label}</span>
+                    {panelIsHidden && (
+                      <span
+                        className="absolute bottom-[3px] left-1/2 -translate-x-1/2 w-[5px] h-[5px] rounded-full"
+                        style={{ background: colors.amber }}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -5306,6 +5376,8 @@
               onOpenOutput={(id) => setActiveOutputKey({ type: "cd", id })}
               quickWords={quickWords}
               setQuickWords={setQuickWords}
+              panelHidden={panelHidden.cd}
+              onTogglePanel={() => togglePanelHidden("cd")}
             />
           </div>
 
@@ -5321,6 +5393,8 @@
               onOpenOutput={(id) => setActiveOutputKey({ type: "tm", id })}
               quickWords={quickWords}
               setQuickWords={setQuickWords}
+              panelHidden={panelHidden.tm}
+              onTogglePanel={() => togglePanelHidden("tm")}
             />
           </div>
 
@@ -5354,7 +5428,7 @@
           >
             {/* 帯の左隅にバージョンラベルを小さく表示（帯の高さは変えない。スワイプ判定はゾーン内判定なのでラベル上からでも効く） */}
             <div className="shrink-0 pl-2 flex items-center">
-              <div className="text-[8px] leading-none whitespace-nowrap" style={{ color: colors.muted }}>v13+GPS・LAP2 v5</div>
+              <div className="text-[8px] leading-none whitespace-nowrap" style={{ color: colors.muted }}>v13+GPS・LAP2 v6</div>
             </div>
             <div className="flex-1 flex items-center justify-center">
               <div ref={tabStripInnerRef} className="flex items-center gap-[6px]">
