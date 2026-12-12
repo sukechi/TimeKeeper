@@ -5185,7 +5185,7 @@ function StopwatchManager(_ref12) {
         color: colors.amber,
         fontFamily: colors.sans
       }
-    }, "最新 #", latestLap.num), /*#__PURE__*/React.createElement("span", {
+    }, "最新 ", formatLapNum(latestLap.num)), /*#__PURE__*/React.createElement("span", {
       style: {
         fontFamily: colors.mono,
         fontSize: "clamp(34px,8vw,48px)",
@@ -5196,13 +5196,47 @@ function StopwatchManager(_ref12) {
       className: "flex-1 min-h-0 bg-card border border-border rounded-xl overflow-hidden flex flex-col"
     }, /*#__PURE__*/React.createElement("div", {
       style: {
-        ...labelStyle,
-        fontSize: 9,
-        padding: "6px 10px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        padding: "4px 10px",
         borderBottom: "1px solid rgba(255,255,255,0.06)",
         flexShrink: 0
       }
-    }, "LAP1"), laps.length === 0 ? /*#__PURE__*/React.createElement("div", {
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        ...labelStyle,
+        fontSize: 11
+      }
+    }, "LAP1 ", /*#__PURE__*/React.createElement("span", {
+      style: {
+        opacity: 0.6,
+        letterSpacing: 1,
+        fontWeight: 400
+      }
+    }, diffMode ? "差分" : "分割")), /*#__PURE__*/React.createElement("button", {
+      "data-testid": "lap1big-diff-btn",
+      onClick: function onClick() {
+        return setDiffMode(function (prev) {
+          return !prev;
+        });
+      },
+      style: {
+        minHeight: 44,
+        minWidth: 92,
+        padding: "8px 16px",
+        borderRadius: 10,
+        border: "1px solid " + (diffMode ? colors.amber : "rgba(255,255,255,0.25)"),
+        background: diffMode ? colors.amber + "22" : "transparent",
+        color: diffMode ? colors.amber : colors.mutedLight,
+        fontSize: 17,
+        fontWeight: 700,
+        fontFamily: colors.sans,
+        cursor: "pointer",
+        touchAction: "manipulation"
+      }
+    }, diffMode ? "1→2" : "#1")), laps.length === 0 ? /*#__PURE__*/React.createElement("div", {
       className: "flex-1 flex items-center justify-center text-grayCustom font-mono text-[12px] opacity-40"
     }, "記録なし") : /*#__PURE__*/React.createElement("div", {
       className: "flex-1 min-h-0 overflow-y-auto"
@@ -5226,7 +5260,7 @@ function StopwatchManager(_ref12) {
           color: idx === 0 ? colors.amber : colors.muted,
           fontFamily: colors.sans
         }
-      }, "#", lap.num), /*#__PURE__*/React.createElement("span", {
+      }, formatLapNum(lap.num)), /*#__PURE__*/React.createElement("span", {
         style: {
           fontFamily: colors.mono,
           fontSize: idx === 0 ? "clamp(32px,7.5vw,44px)" : 24,
@@ -6851,7 +6885,7 @@ function App() {
     style: {
       color: colors.muted
     }
-  }, "v13+GPS\u30FBLAP2 v11")), /*#__PURE__*/React.createElement("div", {
+  }, "v13+GPS\u30FBLAP2 v12")), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 flex items-center justify-center"
   }, /*#__PURE__*/React.createElement("div", {
     ref: tabStripInnerRef,
