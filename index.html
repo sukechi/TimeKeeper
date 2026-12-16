@@ -4243,6 +4243,60 @@ function fcGateCalc(gateDist, gateLimitSec, curDist, curSec) {
     marginSec: gateLimitSec - arrival
   };
 }
+// シクロクロス: 1周タイムから各カテゴリーの周回数（競技時間に最も近い周回数、四捨五入、最低1周）
+function fcCxLaps(lapSec, raceMin) {
+  if (!(lapSec > 0) || !isFinite(lapSec) || !(raceMin > 0)) return null;
+  var laps = Math.max(1, Math.round(raceMin * 60 / lapSec));
+  return {
+    laps: laps,
+    totalSec: laps * lapSec
+  };
+}
+function fcCxAll(lapSec) {
+  var cats = [{
+    name: "C3",
+    raceMin: 30
+  }, {
+    name: "C2",
+    raceMin: 40
+  }, {
+    name: "C1",
+    raceMin: 60
+  }];
+  return cats.map(function (c) {
+    var r = fcCxLaps(lapSec, c.raceMin);
+    return {
+      name: c.name,
+      raceMin: c.raceMin,
+      laps: r ? r.laps : null,
+      totalSec: r ? r.totalSec : null
+    };
+  });
+}
+// 周回数lapsになる1周タイム範囲（秒）: 競技時間/(laps+0.5) < t <= 競技時間/(laps-0.5)
+// laps=1 は最低1周のため上限なし（Infinity）
+function fcCxLapRangeSec(raceMin, laps) {
+  if (!(raceMin > 0) || !(laps >= 1) || !isFinite(laps)) return null;
+  var total = raceMin * 60;
+  return {
+    minExclusive: total / (laps + 0.5),
+    maxInclusive: laps === 1 ? Infinity : total / (laps - 0.5)
+  };
+}
+// 表示用: 整数秒の範囲に直す（下限は境界超えの最小整数、上限は境界以下の最大整数）
+function fcCxLapRangeIntSec(raceMin, laps) {
+  var r = fcCxLapRangeSec(raceMin, laps);
+  if (!r) return null;
+  return {
+    minSec: Math.floor(r.minExclusive) + 1,
+    maxSec: r.maxInclusive === Infinity ? Infinity : Math.floor(r.maxInclusive)
+  };
+}
+function fcFmtMinSec(sec) {
+  if (!isFinite(sec)) return "--:--";
+  var total = Math.round(sec);
+  return Math.floor(total / 60) + ":" + pad(total % 60);
+}
 if (typeof window !== "undefined") {
   window.__tkFieldCalcTest = {
     lap1ValueMs: lap1ValueMs,
@@ -4253,8 +4307,136 @@ if (typeof window !== "undefined") {
     fcParseTimeText: fcParseTimeText,
     fcParsePaceText: fcParsePaceText,
     fcPredictFinishSec: fcPredictFinishSec,
-    fcGateCalc: fcGateCalc
+    fcGateCalc: fcGateCalc,
+    fcCxLaps: fcCxLaps,
+    fcCxAll: fcCxAll,
+    fcCxLapRangeSec: fcCxLapRangeSec,
+    fcCxLapRangeIntSec: fcCxLapRangeIntSec,
+    fcFmtMinSec: fcFmtMinSec
   }
+}
+// シクロクロス: カテゴリー選択ドラム（定時開始ドラムと同じ操作感。縦に回して中央を選ぶ、タップでも選べる）
+var CX_CATEGORIES = [{
+  name: "C3",
+  raceMin: 30
+}, {
+  name: "C2",
+  raceMin: 40
+}, {
+  name: "C1",
+  raceMin: 60
+}];
+function CxCategoryDrum(props) {
+  var value = props.value,
+    onChange = props.onChange;
+  var count = CX_CATEGORIES.length;
+  var ref = useRef(null);
+  var rafRef = useRef(0);
+  var scrollToValue = function scrollToValue(v, smooth) {
+    var el = ref.current;
+    if (!el) return;
+    var top = drumNearestScrollTop(el.scrollTop, v, DRUM_ITEM_H, count);
+    if (Math.abs(el.scrollTop - top) < 1) return;
+    if (smooth && el.scrollTo) {
+      try {
+        el.scrollTo({
+          top: top,
+          behavior: "smooth"
+        });
+        return;
+      } catch (_) {}
+    }
+    el.scrollTop = top;
+  };
+  useEffect(function () {
+    var el = ref.current;
+    if (el) el.scrollTop = drumCenterScrollTop(value, DRUM_ITEM_H, count);
+  }, []);
+  useEffect(function () {
+    var el = ref.current;
+    if (!el) return;
+    if (drumValueFromScroll(el.scrollTop, DRUM_ITEM_H, count) !== value) scrollToValue(value, true);
+  }, [value]);
+  var handleScroll = function handleScroll() {
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(function () {
+      rafRef.current = 0;
+      var el = ref.current;
+      if (!el) return;
+      var adj = drumRecenterScrollTop(el.scrollTop, DRUM_ITEM_H, count);
+      if (adj !== el.scrollTop) el.scrollTop = adj;
+      var v = drumValueFromScroll(el.scrollTop, DRUM_ITEM_H, count);
+      if (v !== value) onChange(v);
+    });
+  };
+  var handleTap = function handleTap(idx) {
+    var v = drumModValue(idx, count);
+    onChange(v);
+    scrollToValue(v, true);
+  };
+  var items = [];
+  for (var i = 0; i < DRUM_CYCLES * count; i++) items.push(i);
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      position: "relative"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    ref: ref,
+    "data-drum": "cx-category",
+    "data-value": value,
+    "data-testid": "fc-cx-drum",
+    className: "no-scrollbar",
+    onScroll: handleScroll,
+    style: {
+      height: DRUM_ITEM_H * 3,
+      overflowY: "auto",
+      scrollSnapType: "y mandatory",
+      WebkitOverflowScrolling: "touch",
+      overscrollBehavior: "contain",
+      paddingTop: DRUM_ITEM_H,
+      paddingBottom: DRUM_ITEM_H,
+      boxSizing: "border-box",
+      background: colors.bg,
+      border: "1px solid " + colors.border,
+      borderRadius: 10
+    }
+  }, items.map(function (idx) {
+    var i = drumModValue(idx, count);
+    var dist = drumCircularDist(i, value, count);
+    var selected = i === value;
+    var cat = CX_CATEGORIES[i];
+    return /*#__PURE__*/React.createElement("div", {
+      key: idx,
+      "data-drum-item": i,
+      "data-drum-index": idx,
+      onClick: function onClick() {
+        handleTap(idx);
+      },
+      style: {
+        height: DRUM_ITEM_H,
+        lineHeight: DRUM_ITEM_H + "px",
+        textAlign: "center",
+        scrollSnapAlign: "center",
+        cursor: "pointer",
+        fontFamily: colors.sans,
+        fontSize: selected ? 22 : 17,
+        fontWeight: selected ? 700 : 400,
+        color: selected ? colors.amber : colors.mutedLight,
+        opacity: selected ? 1 : dist === 1 ? 0.55 : 0.3
+      }
+    }, cat.name + "（" + cat.raceMin + "分）");
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      position: "absolute",
+      left: 4,
+      right: 4,
+      top: DRUM_ITEM_H,
+      height: DRUM_ITEM_H,
+      borderTop: "1px solid " + colors.amber,
+      borderBottom: "1px solid " + colors.amber,
+      pointerEvents: "none"
+    }
+  }));
 }
 function FieldCalcManager({
   isActive,
@@ -4275,6 +4457,8 @@ function FieldCalcManager({
   const [gateLimit, setGateLimit] = useState("4:30:00");
   const [curDist, setCurDist] = useState("30");
   const [curTime, setCurTime] = useState("3:40:00");
+  const [cxLapText, setCxLapText] = useState("7:30");
+  const [cxCatIdx, setCxCatIdx] = useState(0);
   const [copyDone, setCopyDone] = useState(false);
   const num = v => {
     const n = parseFloat(v);
@@ -4350,6 +4534,9 @@ function FieldCalcManager({
   const predSec = fcPredictFinishSec(num(passDist), fcParseTimeText(passTime), num(totalDist), num(prevDist), fcParseTimeText(prevTime), paceBasis === "recent");
   const predPace = paceBasis === "recent" && num(prevDist) > 0 && num(prevDist) < num(passDist) ? (fcParseTimeText(passTime) - fcParseTimeText(prevTime)) / (num(passDist) - num(prevDist)) : fcPaceSecPerKm(num(passDist), fcParseTimeText(passTime));
   const gate = fcGateCalc(num(gateDist), fcParseTimeText(gateLimit), num(curDist), fcParseTimeText(curTime));
+  const cxLapSec = fcParsePaceText(cxLapText);
+  const cxCat = CX_CATEGORIES[cxCatIdx] || CX_CATEGORIES[0];
+  const cxResult = fcCxLaps(cxLapSec, cxCat.raceMin);
   const copyPredicted = () => {
     if (!isFinite(predSec)) return;
     const six = formatTo6Digits(predSec * 1000);
@@ -4392,7 +4579,11 @@ function FieldCalcManager({
     "data-testid": "fc-mode-gate",
     onClick: () => setMode("gate"),
     style: chip(mode === "gate")
-  }, "関門逆算")), /*#__PURE__*/React.createElement("div", {
+  }, "関門逆算"), /*#__PURE__*/React.createElement("button", {
+    "data-testid": "fc-mode-cx",
+    onClick: () => setMode("cx"),
+    style: chip(mode === "cx")
+  }, "シクロクロス")), /*#__PURE__*/React.createElement("div", {
     style: {
       flex: 1,
       minHeight: 0,
@@ -4639,7 +4830,54 @@ function FieldCalcManager({
       color: gate.marginSec >= 0 ? colors.green : colors.red,
       fontWeight: 700
     }
-  }, gate.marginSec >= 0 ? "余裕 " + formatFullHMS(gate.marginSec * 1000) : "不足 " + formatFullHMS(-gate.marginSec * 1000) + "（今のペースでは間に合わない）")) : /*#__PURE__*/React.createElement("div", null, "入力を確認してね"))), /*#__PURE__*/React.createElement("div", {
+  }, gate.marginSec >= 0 ? "余裕 " + formatFullHMS(gate.marginSec * 1000) : "不足 " + formatFullHMS(-gate.marginSec * 1000) + "（今のペースでは間に合わない）")) : /*#__PURE__*/React.createElement("div", null, "入力を確認してね"))), mode === "cx" && /*#__PURE__*/React.createElement("div", {
+    style: outBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "カテゴリー"), /*#__PURE__*/React.createElement(CxCategoryDrum, {
+    value: cxCatIdx,
+    onChange: setCxCatIdx
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginBottom: 8,
+      marginTop: 8
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: label
+  }, "1周タイム（例 7:30 ＝ 7分30秒）"), /*#__PURE__*/React.createElement("input", {
+    "data-testid": "fc-cx-lap",
+    type: "text",
+    inputMode: "decimal",
+    value: cxLapText,
+    onChange: e => setCxLapText(e.target.value),
+    style: inputStyle
+  })), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-cx-out"
+  }, cxResult ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", null, cxCat.name + "（" + cxCat.raceMin + "分） ", /*#__PURE__*/React.createElement("span", {
+    style: big
+  }, cxResult.laps + "周"), " 予想 " + formatFullHMS(cxResult.totalSec * 1000)), /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-cx-ranges",
+    style: {
+      fontSize: 12,
+      color: colors.muted,
+      lineHeight: 1.6,
+      marginTop: 4
+    }
+  }, [-2, -1, 1, 2].map(function (d) {
+    var n = cxResult.laps + d;
+    if (n < 1) return null;
+    var r = fcCxLapRangeIntSec(cxCat.raceMin, n);
+    if (!r) return null;
+    var rangeText = r.maxSec === Infinity ? fcFmtMinSec(r.minSec) + "〜" : fcFmtMinSec(r.minSec) + "〜" + fcFmtMinSec(r.maxSec);
+    return /*#__PURE__*/React.createElement("div", {
+      key: n,
+      "data-testid": "fc-cx-range-" + n
+    }, n + "周: 1周 " + rangeText);
+  }))) : /*#__PURE__*/React.createElement("div", null, "入力を確認してね"))), /*#__PURE__*/React.createElement("div", {
     style: {
       color: colors.muted,
       fontSize: 12
@@ -6885,7 +7123,7 @@ function App() {
     style: {
       color: colors.muted
     }
-  }, "v13+GPS\u30FBLAP2 v12")), /*#__PURE__*/React.createElement("div", {
+  }, "v13+GPS\u30FBLAP2 v13")), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 flex items-center justify-center"
   }, /*#__PURE__*/React.createElement("div", {
     ref: tabStripInnerRef,
