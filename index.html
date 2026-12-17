@@ -4221,6 +4221,15 @@ function fcParsePaceText(text) {
   var v = parseFloat(s);
   return isFinite(v) && v >= 0 ? v * 60 : NaN; // 数字だけは「分/km」
 }
+// シクロクロス1周タイム入力: CALCと同じ方式。数字だけなら右詰め解釈（518→5:18、730→7:30、
+// 2桁までは秒数 45→0:45）。コロン入りは従来通り分:秒として読む。
+function fcParseCxLapText(text) {
+  var s = String(text || "").trim();
+  if (!s) return NaN;
+  if (s.indexOf(":") >= 0) return fcParsePaceText(s);
+  var parsed = parseCalculatorToken(s);
+  return parsed ? parsed.ms / 1000 : NaN;
+}
 function fcPredictFinishSec(passDist, passSec, totalDist, prevDist, prevSec, useRecent) {
   if (!(passDist > 0) || !(totalDist > passDist) || !isFinite(passSec)) return NaN;
   var pace = passSec / passDist;
@@ -4306,6 +4315,7 @@ if (typeof window !== "undefined") {
     fcFmtPace: fcFmtPace,
     fcParseTimeText: fcParseTimeText,
     fcParsePaceText: fcParsePaceText,
+    fcParseCxLapText: fcParseCxLapText,
     fcPredictFinishSec: fcPredictFinishSec,
     fcGateCalc: fcGateCalc,
     fcCxLaps: fcCxLaps,
@@ -4534,7 +4544,7 @@ function FieldCalcManager({
   const predSec = fcPredictFinishSec(num(passDist), fcParseTimeText(passTime), num(totalDist), num(prevDist), fcParseTimeText(prevTime), paceBasis === "recent");
   const predPace = paceBasis === "recent" && num(prevDist) > 0 && num(prevDist) < num(passDist) ? (fcParseTimeText(passTime) - fcParseTimeText(prevTime)) / (num(passDist) - num(prevDist)) : fcPaceSecPerKm(num(passDist), fcParseTimeText(passTime));
   const gate = fcGateCalc(num(gateDist), fcParseTimeText(gateLimit), num(curDist), fcParseTimeText(curTime));
-  const cxLapSec = fcParsePaceText(cxLapText);
+  const cxLapSec = fcParseCxLapText(cxLapText);
   const cxCat = CX_CATEGORIES[cxCatIdx] || CX_CATEGORIES[0];
   const cxResult = fcCxLaps(cxLapSec, cxCat.raceMin);
   const copyPredicted = () => {
@@ -4848,14 +4858,22 @@ function FieldCalcManager({
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: label
-  }, "1周タイム（例 7:30 ＝ 7分30秒）"), /*#__PURE__*/React.createElement("input", {
+  }, "1周タイム（例 730 ＝ 7分30秒）"), /*#__PURE__*/React.createElement("input", {
     "data-testid": "fc-cx-lap",
     type: "text",
-    inputMode: "decimal",
+    inputMode: "numeric",
     value: cxLapText,
     onChange: e => setCxLapText(e.target.value),
     style: inputStyle
-  })), /*#__PURE__*/React.createElement("div", {
+  }), isFinite(cxLapSec) && cxLapSec > 0 && /*#__PURE__*/React.createElement("div", {
+    "data-testid": "fc-cx-lap-echo",
+    style: {
+      fontSize: 13,
+      color: colors.mutedLight,
+      marginTop: 4,
+      fontFamily: colors.mono
+    }
+  }, "= " + fcFmtMinSec(cxLapSec))), /*#__PURE__*/React.createElement("div", {
     "data-testid": "fc-cx-out"
   }, cxResult ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", null, cxCat.name + "（" + cxCat.raceMin + "分） ", /*#__PURE__*/React.createElement("span", {
     style: big
@@ -7123,7 +7141,7 @@ function App() {
     style: {
       color: colors.muted
     }
-  }, "v13+GPS\u30FBLAP2 v13")), /*#__PURE__*/React.createElement("div", {
+  }, "v13+GPS\u30FBLAP2 v14")), /*#__PURE__*/React.createElement("div", {
     className: "flex-1 flex items-center justify-center"
   }, /*#__PURE__*/React.createElement("div", {
     ref: tabStripInnerRef,

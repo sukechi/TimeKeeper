@@ -6,7 +6,7 @@
 // - 核資産のプリキャッシュは all-or-nothing（1つでも取れなければ install を失敗させ、中途半端なキャッシュを作らない）。
 // - OCR部品（Tesseract）は容量が大きいためベストエフォート（取れた分だけ入れる。初回利用時にもキャッシュされる）。
 // 注意: SW の中身かプリキャッシュ対象を変えたら CACHE_VERSION を上げること。ただし版上げは最大1日1回まで。
-const CACHE_VERSION = "tk-v13gps-v10";
+const CACHE_VERSION = "tk-v13gps-v11";
 const CACHE_PREFIX = "tk-";
 
 // 核資産（同一オリジンの同梱ファイル）: 全件そろうことが install 成功の条件
